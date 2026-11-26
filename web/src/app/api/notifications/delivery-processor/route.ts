@@ -17,7 +17,7 @@ import type { NextRequest } from 'next/server';
 import { getApiAuthContext } from '@/lib/supabase/api-auth';
 import { getDeliveryProcessor } from '@/modules/mod-016-notifications/infrastructure/services/notification-delivery-processor';
 import { MAX_RETRY_COUNT } from '@/modules/mod-016-notifications/domain/types/delivery-pipeline';
-import { replayFailedEventConsumptions } from '@/shared/events/handler-registry';
+import { replayFailedEventConsumptions, recoverUndispatchedEvents } from '@/shared/events/handler-registry';
 import type { EventReplayResult } from '@/shared/events/handler-registry';
 
 // ============================================================
@@ -58,6 +58,7 @@ interface BatchProcessingResponse {
   requeuedCount: number;
   recoveredStalls: number;
   eventReplay: EventReplayResult;
+  undispatchedRecovery: EventReplayResult;
   results: Array<{
     notificationId: string;
     success: boolean;
@@ -125,6 +126,10 @@ export async function POST(request: NextRequest) {
     const recoveredStalls = await processor.recoverStalledProcessing();
     const eventReplay = await replayFailedEventConsumptions({ batchSize });
 
+    // I-6.1 R-2: autonomous recovery of persisted-but-undispatched events
+    // (migration 081: claim_undispatched_event_consumptions SECDEF).
+    const undispatchedRecovery = await recoverUndispatchedEvents({ batchSize });
+
     const batchResult = await processor.processBatch(batchSize);
     const durationMs = Date.now() - startTime;
     batchResult.durationMs = durationMs;
@@ -145,6 +150,7 @@ export async function POST(request: NextRequest) {
           requeuedCount: batchResult.requeuedCount,
           recoveredStalls,
           eventReplay,
+          undispatchedRecovery,
           results: batchResult.results.map((r) => ({
             notificationId: r.notificationId,
             success: r.success,

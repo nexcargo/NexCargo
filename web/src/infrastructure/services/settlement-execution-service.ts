@@ -298,7 +298,8 @@ export class SettlementExecutionService {
       };
     }
 
-    // Create settlement request via RPC (authorizes and validates server-side)
+    // Create settlement request via RPC (authorizes and validates server-side).
+    // The RPC is provided by migration 080; no service-role fallback is used.
     const supabase = await createClient();
     const { data: result, error: insertError } = await supabase.rpc('create_settlement_request', {
       p_escrow_id: params.escrowId,
@@ -309,33 +310,7 @@ export class SettlementExecutionService {
     });
 
     if (insertError) {
-      // If RPC doesn't exist yet, fall back to direct insert (migration 030 adds this RPC)
-      const { data: inserted, error: directError } = await adminClient
-        .schema('financial_schema')
-        .from('settlement_requests')
-        .insert({
-          escrow_id: params.escrowId,
-          trigger_event: params.triggerEvent,
-          requested_by_module: 'MOD-003',
-          approval_status: 'PENDING',
-          settlement_type: params.settlementType,
-          settlement_amount: params.settlementAmount,
-          retry_count: 0,
-          created_by: params.userId,
-          correlation_id: params.correlationId || null,
-        })
-        .select()
-        .single();
-
-      if (directError) {
-        return { success: false, message: `Failed to create settlement: ${directError.message}` };
-      }
-
-      return {
-        success: true,
-        settlementId: inserted.id,
-        message: 'Settlement request created successfully',
-      };
+      return { success: false, message: `Settlement request creation failed: ${insertError.message}` };
     }
 
     return {

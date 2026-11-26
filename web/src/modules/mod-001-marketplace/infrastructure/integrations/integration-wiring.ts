@@ -210,6 +210,9 @@ export function evaluateRBAC(role: string, resource: string, action: string): RB
     // MOD-015 §4.1:291 "Support must be role-aware (shipper, transporter, driver)": a participant files for
     // themselves; §6.x escalation is exercised by users holding canonical governance roles (MOD-015:143,521).
     support_tickets: ['SHIPPER', 'TRANSPORTER', 'MODERATOR', 'ADMIN', 'SUPER_ADMIN'],
+    payment_initiate: ['SHIPPER', 'ADMIN', 'SUPER_ADMIN'],
+    payment_read: ['SHIPPER', 'TRANSPORTER', 'ADMIN', 'SUPER_ADMIN'],
+    reconciliation_read: ['SHIPPER', 'TRANSPORTER', 'ADMIN', 'SUPER_ADMIN'],
     // R-1 / D-I6-02: financial settlement authority, deliberately split per operation instead of a single
     // `financial` resource. That coarser key was absent, so every settlement call failed closed with no role
     // able to reach the handler. One shared key would also be unsafe: the global `execute` action admits
@@ -230,8 +233,11 @@ export function evaluateRBAC(role: string, resource: string, action: string): RB
     delete: ['ADMIN', 'SUPER_ADMIN'],
     execute: ['SHIPPER', 'ADMIN', 'SUPER_ADMIN', 'MODERATOR', 'DISPATCHER'],
     status_update: ['TRANSPORTER', 'DISPATCHER', 'MODERATOR', 'ADMIN', 'SUPER_ADMIN'],
+    payment_read: ['SHIPPER', 'TRANSPORTER', 'ADMIN', 'SUPER_ADMIN'],
+    reconciliation_read: ['SHIPPER', 'TRANSPORTER', 'ADMIN', 'SUPER_ADMIN'],
     // R-1: settlement approval is its own action so it cannot inherit the broader `update` role set.
     approve: ['SUPER_ADMIN'],
+    payment_initiate_create: ['SHIPPER', 'ADMIN', 'SUPER_ADMIN'], // alias kept for clarity? no...
   };
   
   const resourceRoles = allowedRoles[resource] || [];

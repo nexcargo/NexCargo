@@ -19,7 +19,7 @@ export async function GET(
 
   try {
     // Require auth — SHIPPER can view reconciliation on their own escrows, ADMIN/all roles full access
-    await assertApiAuthorization(_request, 'financial', 'read');
+    await assertApiAuthorization(_request, 'reconciliation_read', 'read');
 
     const { escrowId } = await params;
 

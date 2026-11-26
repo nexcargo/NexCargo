@@ -248,6 +248,101 @@ export class EventHandlerRegistry implements EventBus {
 
     return result;
   }
+
+  /**
+   * Autonomous recovery pass (I-6.1 R-2 / migration 081). Claims persisted-but-undispatched
+   * events (FAILED consumer states below the attempt ceiling, or stalled PROCESSING rows)
+   * atomically from analytics_schema.event_store via the SECDEF claim function, then re-runs
+   * the registered consumer for each claimed envelope. The claim and the consumer execution are
+   * intentionally separated: this pass only claims (sets PROCESSING) and executes handlers; the
+   * handler outcome is persisted via record_event_consumption, which remains authoritative for
+   * retry scheduling and stall bookkeeping.
+   */
+  async recoverUndispatchedEvents(
+    options: { consumerName?: string; maxAttempts?: number; batchSize?: number; stallTimeoutSeconds?: number } = {},
+  ): Promise<EventReplayResult> {
+    const empty: EventReplayResult = { claimed: 0, completed: 0, failed: 0, skipped: 0 };
+    const db = await getAdminClient();
+    if (!db) return empty;
+
+    const { data, error } = await db.rpc('claim_undispatched_event_consumptions', {
+      p_consumer_name: options.consumerName ?? null,
+      p_max_attempts: options.maxAttempts ?? 5,
+      p_batch_size: options.batchSize ?? 25,
+      p_stall_timeout_seconds: options.stallTimeoutSeconds ?? 300,
+    });
+
+    if (error) {
+      console.error('[EventBus] Failed to claim undispatched events for recovery:', error.message);
+      return empty;
+    }
+
+    const rows = (Array.isArray(data) ? data : []) as ReplayRow[];
+    const result: EventReplayResult = { claimed: rows.length, completed: 0, failed: 0, skipped: 0 };
+
+    for (const row of rows) {
+      const subscriptions = (this.subscriptions.get(row.event_type) ?? []).filter(
+        (sub) => (sub.consumerName ?? 'anonymous') === row.consumer_name,
+      );
+
+      if (subscriptions.length === 0) {
+        // No consumer registered in this process: release the claim rather than leaving it
+        // stranded in PROCESSING until the stall timeout expires.
+        await db.rpc('record_event_consumption', {
+          p_event_id: row.event_id,
+          p_consumer_name: row.consumer_name,
+          p_status: 'FAILED',
+          p_attempts: row.attempts,
+          p_last_error: `No consumer "${row.consumer_name}" registered in this process`,
+          p_correlation_id: row.correlation_id ?? null,
+        });
+        result.skipped++;
+        continue;
+      }
+
+      const event: NexCargoEvent = {
+        event_id: row.event_id,
+        event_type: row.event_type,
+        timestamp: new Date(row.event_timestamp).toISOString(),
+        source_module: row.source_module,
+        aggregate_id: row.aggregate_id ?? '',
+        aggregate_type: row.aggregate_type,
+        payload: row.payload,
+        correlation_id: row.correlation_id ?? row.event_id,
+        causation_id: row.causation_id ?? undefined,
+        version: row.version ?? 1,
+        classification: (row.classification ?? EventClassification.BUSINESS) as EventClassification,
+        criticality: (row.criticality ?? EventCriticality.MEDIUM) as EventCriticality,
+      };
+
+      let failure: string | null = null;
+      for (const subscription of subscriptions) {
+        try {
+          await subscription.handler(event);
+        } catch (err) {
+          failure = err instanceof Error ? err.message : String(err);
+        }
+      }
+
+      const { error: recordError } = await db.rpc('record_event_consumption', {
+        p_event_id: row.event_id,
+        p_consumer_name: row.consumer_name,
+        p_status: failure ? 'FAILED' : 'COMPLETED',
+        p_attempts: row.attempts + 1,
+        p_last_error: failure,
+        p_correlation_id: row.correlation_id ?? null,
+      });
+
+      if (recordError) {
+        console.error('[EventBus] Failed to record undispatched-event recovery outcome:', recordError.message);
+      }
+
+      if (failure) result.failed++;
+      else result.completed++;
+    }
+
+    return result;
+  }
 }
 
 interface ReplayRow {
@@ -302,4 +397,19 @@ export async function replayFailedEventConsumptions(
     registryInstance = new EventHandlerRegistry();
   }
   return registryInstance.replayFailedConsumptions(options);
+}
+
+/**
+ * Autonomous recovery pass — claims persisted-but-undispatched events and re-runs consumers.
+ * Mirrors I-6.1 R-2 / migration 081's claim_undispatched_event_consumptions, but operates at
+ * the EventBus level so it can be invoked from the governance-tier delivery-processor endpoint
+ * without a machine credential. Returns an EventReplayResult covering claimed/stalled rows.
+ */
+export async function recoverUndispatchedEvents(
+  options: { consumerName?: string; maxAttempts?: number; batchSize?: number; stallTimeoutSeconds?: number } = {},
+): Promise<EventReplayResult> {
+  if (!registryInstance) {
+    registryInstance = new EventHandlerRegistry();
+  }
+  return registryInstance.recoverUndispatchedEvents(options);
 }

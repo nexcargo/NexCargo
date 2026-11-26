@@ -18,8 +18,9 @@ export async function GET(
   createCorrelationContext({ correlationId });
 
   try {
-    // Require authorization (any authenticated user can query their own payments)
-    await assertApiAuthorization(_request, 'financial', 'read');
+    // Require authorization — read settlement status via settlement_execute resource
+    // (read on settlement resources shares the execute resource's role set: SHIPPER/ADMIN/SUPER_ADMIN)
+    await assertApiAuthorization(_request, 'payment_read', 'read');
 
     const { id } = await params;
 

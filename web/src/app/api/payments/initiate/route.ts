@@ -20,8 +20,8 @@ export async function POST(request: NextRequest) {
   createCorrelationContext({ correlationId });
 
   try {
-    // Require authorization
-    const ctx = await assertApiAuthorization(request, 'financial', 'create');
+    // Require authorization — use fine-grained settlement_create resource per R-1 / D-I6-02
+    const ctx = await assertApiAuthorization(request, 'payment_initiate', 'create');
 
     const body = await request.json();
     const { escrowId, paymentMethod, customerIdentifier } = body as Record<string, unknown>;
