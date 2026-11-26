@@ -9,7 +9,10 @@
 // document precedence hierarchy (Module Specifications > Implementation Code).
 //
 // Contract lifecycle per MOD-002 §5.2:
-//   DRAFT → PENDING_APPROVAL → ACTIVE → AMENDED | SUSPENDED | TERMINATED → COMPLETED
+//   DRAFT → PENDING_APPROVAL → ACTIVE → COMPLETED
+//   ACTIVE may also move to AMENDED | SUSPENDED | TERMINATED; AMENDED and SUSPENDED
+//   return to ACTIVE. COMPLETED is reached directly from ACTIVE when MOD-003's
+//   DeliveryConfirmed (valid delivery + verified POD) closes the contract.
 //   NEGOTIATION LOOP: PENDING_APPROVAL ↔ UNDER_REVIEW equivalent via amendment flow
 //   TERMINATED is an escape hatch from any non-terminal state.
 
@@ -19,9 +22,10 @@ import { ValidationError } from '@/shared/errors/app-errors';
 // ============================================================
 // Valid transition map — single source of truth per MOD-002 §5.2 + §7
 // Maps to the authoritative MOD-002 spec lifecycle (§4.2):
-//   DRAFT → PENDING_APPROVAL → ACTIVE → AMENDED | SUSPENDED | TERMINATED → COMPLETED
-// Note: MOD-002 spec shows AMENDED/SUSPENDED as states reachable from ACTIVE,
-// and COMPLETED only from AMENDED, SUSPENDED, or TERMINATED.
+//   DRAFT → PENDING_APPROVAL → ACTIVE → COMPLETED
+// ACTIVE may also enter AMENDED/SUSPENDED/TERMINATED, and AMENDED/SUSPENDED can
+// return to ACTIVE. COMPLETED is reachable directly from ACTIVE: the DeliveryConfirmed
+// event (valid delivery confirmation + verified POD) closes the contract.
 // Negotiation/review loops are implicit via amendment process (MOD-002 §4.3/§4.5).
 // ============================================================
 
@@ -32,6 +36,7 @@ const VALID_TRANSITIONS: Record<ContractStatus, ContractStatus[]> = {
     ContractStatus.AMENDED,
     ContractStatus.SUSPENDED,
     ContractStatus.TERMINATED,
+    ContractStatus.COMPLETED,
   ],
   [ContractStatus.AMENDED]: [ContractStatus.ACTIVE, ContractStatus.TERMINATED], // amended contract returns to active
   [ContractStatus.SUSPENDED]: [ContractStatus.ACTIVE, ContractStatus.TERMINATED], // resumption or termination

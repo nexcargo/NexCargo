@@ -72,9 +72,10 @@ describe('MOD-002 Contract State Machine — Valid Transitions', () => {
       expect(result).toBe(ContractStatus.TERMINATED);
     });
 
-    it('rejects ACTIVE to COMPLETED (must go through amendment/suspension/termination)', () => {
-      expect(() => validateContractTransition(ContractStatus.ACTIVE, ContractStatus.COMPLETED))
-        .toThrow(ValidationError);
+    it('allows ACTIVE to COMPLETED per D-I6-01 (delivery confirmed + verified POD)', () => {
+      expect(() => validateContractTransition(ContractStatus.ACTIVE, ContractStatus.COMPLETED)).not.toThrow();
+      const result = applyContractTransition(ContractStatus.ACTIVE, ContractStatus.COMPLETED);
+      expect(result).toBe(ContractStatus.COMPLETED);
     });
   });
 

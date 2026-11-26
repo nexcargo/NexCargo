@@ -55,11 +55,23 @@ export class PodSubmissionService {
   /**
    * Complete tracking after successful POD verification.
    * Per MOD-003 §7.5: POD verified → shipment transitions to COMPLETED.
+   *
+   * F-04/F-05: ordering is owned by TrackingOrchestratorService, which completes
+   * the contract (while the shipment is still DELIVERED) before moving tracking to
+   * COMPLETED. That removes the previous contradiction where tracking was changed
+   * to COMPLETED first and complete_contract() then required DELIVERED.
    */
-  async completeAfterPODVVerification(podId: string): Promise<void> {
+  async completeAfterPODVVerification(podId: string, expectedTrackingId?: string): Promise<void> {
     const pod = await this.podRepo.getById(podId);
     if (!pod) {
       throw new ValidationError(`POD ${podId} not found`);
+    }
+
+    if (expectedTrackingId && pod.trackingId !== expectedTrackingId) {
+      throw new ValidationError(
+        `POD ${podId} does not belong to tracking ${expectedTrackingId}`,
+        { podId, podTrackingId: pod.trackingId, expectedTrackingId },
+      );
     }
 
     // F-I5-02: submission is not verification — only a VERIFIED POD authorizes completion.
@@ -70,7 +82,9 @@ export class PodSubmissionService {
       );
     }
 
-    // Mark tracking as completed
+    // Contract completion (when a contract exists) and tracking completion happen
+    // in the orchestrator, contract first, so a contract failure does not leave a
+    // committed tracking COMPLETED mutation behind.
     await this.trackingOrchestrator.updateTrackingStatus(pod.trackingId, ShipmentStatus.COMPLETED, 'MOD-003');
   }
 

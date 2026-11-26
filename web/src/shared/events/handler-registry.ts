@@ -60,11 +60,14 @@ export class EventHandlerRegistry implements EventBus {
 
   /** Append durably, then dispatch to consumers in priority order. */
   async publish<T>(event: NexCargoEvent<T>): Promise<void> {
-    const appended = await this.appendDurably(event);
+    await this.appendDurably(event);
 
-    // false means this event_id was already appended — its consumers have already run.
-    if (appended === false) return;
-
+    // R-2: an event that is already persisted must still be dispatchable. appendDurably()
+    // returns false when the event_id already exists — e.g. migration 079 wrote the
+    // contractCompleted row inside the completion transaction, or a retry follows a crash
+    // between commit and publish. Suppressing dispatch here would make durable persistence
+    // pointless, so we always dispatch. Re-dispatch is safe because each consumer records
+    // terminal state and is required to be idempotent (ESS-001C §10, I-3 §4B).
     const subscriptions = this.subscriptions.get(event.event_type);
     if (!subscriptions || subscriptions.length === 0) return;
 

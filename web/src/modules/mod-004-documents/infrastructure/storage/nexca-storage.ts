@@ -163,7 +163,7 @@ export async function uploadFile(
     if (uploadError.message.includes('does not exist')) {
       throw new Error(
         `Storage bucket '${BUCKET_NAME}' does not exist. Run ensureBucketExists() first. Setup:\n` +
-          `  supabase storage bucket create nexcargow-documents --project-ref <your-project-ref>`,
+          `  supabase storage bucket create nexcargo-documents --project-ref <your-project-ref>`,
       );
     }
     throw new Error(`Storage upload failed: ${uploadError.message}`);
@@ -192,7 +192,7 @@ export async function downloadFile(path: string): Promise<Blob> {
     if (error.message.includes('does not exist')) {
       throw new Error(
         `Storage bucket '${BUCKET_NAME}' does not exist. Create it via:\n` +
-          `  supabase storage bucket create nexcargow-documents --project-ref <your-project-ref>`,
+          `  supabase storage bucket create nexcargo-documents --project-ref <your-project-ref>`,
       );
     }
     throw new Error(`Storage download failed: ${error.message}`);
@@ -220,7 +220,7 @@ export async function deleteFile(path: string): Promise<void> {
     if (error.message.includes('does not exist')) {
       throw new Error(
         `Storage bucket '${BUCKET_NAME}' does not exist. Create it via:\n` +
-          `  supabase storage bucket create nexcargow-documents --project-ref <your-project-ref>`,
+          `  supabase storage bucket create nexcargo-documents --project-ref <your-project-ref>`,
       );
     }
     throw new Error(`Storage delete failed: ${error.message}`);
@@ -244,7 +244,7 @@ export async function getFileUrl(path: string, expiresInSeconds: number = 3600):
     if (error.message.includes('does not exist')) {
       throw new Error(
         `Storage bucket '${BUCKET_NAME}' does not exist. Create it via:\n` +
-          `  supabase storage bucket create nexcargow-documents --project-ref <your-project-ref>`,
+          `  supabase storage bucket create nexcargo-documents --project-ref <your-project-ref>`,
       );
     }
     throw new Error(`Storage URL generation failed: ${error.message}`);

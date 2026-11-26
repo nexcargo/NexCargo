@@ -99,6 +99,10 @@ function makeClient() {
           : { data: null, error: { code: 'PGRST116' } };
       }
       if (table === 'tracking_events') return { data: null, error: null };
+      // I-6.1: contract completion resolves the contract for the booking. These
+      // lifecycle tests describe bookings without a contract, which is a valid
+      // no-op for contract completion (settlement itself remains gated in SQL).
+      if (table === 'contracts') return { data: null, error: null };
       return { data: null, error: new Error(`unexpected table ${table}`) };
     };
 
@@ -113,6 +117,7 @@ function makeClient() {
       builder[method] = chain(method);
     }
     builder.single = () => resolve();
+    builder.maybeSingle = () => resolve();
     builder.then = (onOk: (v: unknown) => unknown, onErr: (e: unknown) => unknown) => resolve().then(onOk, onErr);
     return builder;
   };

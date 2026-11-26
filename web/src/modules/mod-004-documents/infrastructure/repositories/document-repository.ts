@@ -265,7 +265,22 @@ export class DocumentRepository {
       expiryDate: row.expiry_date ? new Date(row.expiry_date) : undefined,
       issueDate: row.issue_date ? new Date(row.issue_date) : undefined,
       bumpVersion: () => {},
-      toJSON: () => ({ id: row.id, created_at: row.created_at, updated_at: row.updated_at, version: row.version }),
+      toJSON: () => ({
+        id: row.id,
+        created_at: row.created_at,
+        updated_at: row.updated_at,
+        version: row.version,
+        documentId: row.document_id,
+        documentType: row.document_type,
+        linkedEntityType: row.linked_entity_type,
+        linkedEntityId: row.linked_entity_id,
+        status: row.status,
+        fileReference: row.file_reference,
+        fileHash: row.file_hash,
+        createdBy: row.created_by,
+        expiryDate: row.expiry_date ?? undefined,
+        issueDate: row.issue_date ?? undefined,
+      }),
     };
   }
 

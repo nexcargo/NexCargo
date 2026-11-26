@@ -150,12 +150,14 @@ describe('I-3 §4B — durable append contract', () => {
 });
 
 // ============================================================
-// Duplicate-event protection
+// Existing-event dispatch (R-2)
 // ============================================================
 
-describe('I-3 §4B — duplicate-event suppression', () => {
-  it('does not re-run consumers when the append reports an existing event_id', async () => {
-    // append_platform_event returns false on the ON CONFLICT (event_id) path.
+describe('I-3 §4B / R-2 — existing-event dispatch', () => {
+  it('re-dispatches consumers when the append reports an existing event_id', async () => {
+    // append_platform_event returns false on the ON CONFLICT (event_id) path. R-2 requires
+    // that an already-persisted event still reaches its consumers; duplicate business
+    // effects are prevented by consumer idempotency, not by suppressing dispatch.
     mocks.rpc.mockImplementation(async (fn: string) => ({
       data: fn === 'append_platform_event' ? false : true,
       error: null,
@@ -168,12 +170,12 @@ describe('I-3 §4B — duplicate-event suppression', () => {
     await bus.publish(makeEvent());
     await bus.publish(makeEvent());
 
-    expect(handler).not.toHaveBeenCalled();
+    expect(handler).toHaveBeenCalledTimes(2);
     expect(rpcCalls('append_platform_event')).toHaveLength(2);
-    expect(rpcCalls('record_event_consumption')).toHaveLength(0);
+    expect(rpcCalls('record_event_consumption')).toHaveLength(2);
   });
 
-  it('runs consumers exactly once when only the first append succeeds', async () => {
+  it('dispatches every publish without appending a duplicate row', async () => {
     let appended = false;
     mocks.rpc.mockImplementation(async (fn: string) => {
       if (fn !== 'append_platform_event') return { data: true, error: null };
@@ -189,7 +191,9 @@ describe('I-3 §4B — duplicate-event suppression', () => {
     await bus.publish(makeEvent());
     await bus.publish(makeEvent());
 
-    expect(handler).toHaveBeenCalledTimes(1);
+    // One durable row (second append conflicts), but both publishes dispatch.
+    expect(rpcCalls('append_platform_event')).toHaveLength(2);
+    expect(handler).toHaveBeenCalledTimes(2);
   });
 
   it('does not double-subscribe the same consumer identity', async () => {

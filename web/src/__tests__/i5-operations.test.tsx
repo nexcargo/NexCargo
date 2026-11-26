@@ -266,7 +266,20 @@ beforeEach(() => {
   queries.length = 0;
   rpcCalls.length = 0;
   sessionUser = { id: USER_ID, email: 'ops@example.mz', created_at: '2026-01-15T00:00:00Z', user_metadata: {} };
-  rpcAnswers = { ...TRANSPORTER };
+  rpcAnswers = {
+    ...TRANSPORTER,
+    // I-6.1: contract completion is a prerequisite of tracking COMPLETED and is
+    // performed before the tracking status RPC. The completion path expects a
+    // confirmed database result; a null here would correctly abort completion.
+    complete_contract_with_tracking: {
+      success: true,
+      action: 'contract_completed',
+      contract_id: contractRow.id,
+      completed_at: '2026-11-25T00:00:00Z',
+      correlation_id: null,
+      tracking_completed: true,
+    },
+  };
   tableData = {
     'app.marketplace_memberships': { created_at: '2026-02-01T00:00:00Z' },
     'logistics_schema.contracts': [contractRow],
@@ -962,7 +975,7 @@ describe('I-5 §3H/§4 — POST /api/tracking/[trackingId]/status decides on the
     expect(markCompleted).not.toHaveBeenCalled();
   });
 
-  it('stamps completion only when the transition actually reaches COMPLETED', async () => {
+  it('delegates completion stamping to the atomic contract+tracking function', async () => {
     getTracking.mockResolvedValue({ ...record, status: 'DELIVERED' });
     // F-I5-02 / MOD-003 §7.5: completion additionally requires a VERIFIED POD.
     listPods.mockResolvedValue([{ ...pod, verificationStatus: 'VERIFIED' }]);
@@ -970,7 +983,12 @@ describe('I-5 §3H/§4 — POST /api/tracking/[trackingId]/status decides on the
     const response = await post({ targetStatus: 'COMPLETED' });
 
     expect(response.status).toBe(200);
-    expect(markCompleted).toHaveBeenCalledWith(TRACKING_ID);
+    // I-6.1 lifecycle atomicity: complete_contract_with_tracking() moves both the
+    // contract and this tracking record (including completed_at) in one transaction,
+    // so no separate completion stamp or tracking-status RPC is issued here.
+    expect(rpcCalls.filter((call) => call.name === 'complete_contract_with_tracking')).toHaveLength(1);
+    expect(rpcCalls.filter((call) => call.name === 'atomic_tracking_status_update')).toHaveLength(0);
+    expect(markCompleted).not.toHaveBeenCalled();
   });
 
   it('refuses COMPLETED at DELIVERED when no POD has been verified', async () => {

@@ -487,6 +487,26 @@ describe('C. Repository Method Signatures — New C7-004 Methods', () => {
     await expect(repo.findById('doc-missing')).resolves.toBeNull();
   });
 
+  it('findById serializes the full document metadata through toJSON (PREI6-REC-02)', async () => {
+    db.setRows('documents', [db.DOCUMENT_ROW]);
+
+    const detail = await repo.findById('doc-001');
+    expect(detail?.toJSON()).toMatchObject({
+      id: 'row-0001',
+      created_at: '2026-01-01T00:00:00.000Z',
+      updated_at: '2026-01-01T00:00:00.000Z',
+      version: 1,
+      documentId: 'doc-001',
+      documentType: 'CONTRACT',
+      linkedEntityType: 'contract',
+      linkedEntityId: 'contract-001',
+      status: 'ACTIVE',
+      fileReference: 'contracts/doc-001.pdf',
+      fileHash: 'abc123',
+      createdBy: 'user-001',
+    });
+  });
+
   it('findById surfaces a database failure as a rejection', async () => {
     db.setError({ code: 'PGRST999', message: 'connection lost' });
     await expect(repo.findById('doc-001')).rejects.toThrow(/Failed to find document: connection lost/);

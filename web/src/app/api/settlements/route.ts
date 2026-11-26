@@ -28,25 +28,24 @@ export async function POST(request: NextRequest) {
   createCorrelationContext({ correlationId });
 
   try {
-    // Require authorization — SHIPPER or ADMIN can initiate settlements on their contracts
-    const ctx = await assertApiAuthorization(request, 'financial', 'create');
-
     const url = new URL(request.url);
     const shouldExecute = url.searchParams.get('execute') === 'true';
     const shouldApprove = url.searchParams.get('approve') === 'true';
 
+    // R-1: each mode carries its own authorization decision. A single coarse guard let one role set
+    // govern creation, approval and execution at once, which cannot express the financial policy.
     if (shouldExecute) {
       // EXECUTE mode: execute an existing APPROVED settlement request
-      return handleExecution(request, ctx, correlationId);
+      return await handleExecution(request, correlationId);
     }
 
     if (shouldApprove) {
       // APPROVE mode: approve a PENDING settlement request (Super Admin only)
-      return handleApproval(request, ctx, correlationId);
+      return await handleApproval(request, correlationId);
     }
 
     // CREATE mode: create a new settlement request
-    return handleCreation(request, ctx, correlationId);
+    return await handleCreation(request, correlationId);
   } catch (error) {
     if (error instanceof ValidationError) {
       return NextResponse.json(
@@ -60,6 +59,15 @@ export async function POST(request: NextRequest) {
         { status: 401, headers: { 'x-correlation-id': correlationId } },
       );
     }
+    if (error instanceof Error && error.message.startsWith('FORBIDDEN')) {
+      return NextResponse.json(
+        wrapInContractFramework(
+          { error: error.message.replace(/^FORBIDDEN:\s*/, ''), code: 'ERR_1004' },
+          correlationId,
+        ),
+        { status: 403, headers: { 'x-correlation-id': correlationId } },
+      );
+    }
     return NextResponse.json(
       wrapInContractFramework({ error: 'Internal server error', details: (error as Error).message, code: 'ERR_1099' }, correlationId),
       { status: 500, headers: { 'x-correlation-id': correlationId } },
@@ -67,7 +75,8 @@ export async function POST(request: NextRequest) {
   }
 }
 
-async function handleApproval(request: NextRequest, ctx: { userId: string }, correlationId: string): Promise<NextResponse> {
+async function handleApproval(request: NextRequest, correlationId: string): Promise<NextResponse> {
+  const ctx = await assertApiAuthorization(request, 'settlement_approve', 'approve');
   const body = await request.json();
   const { settlementId } = body as Record<string, unknown>;
 
@@ -101,7 +110,8 @@ async function handleApproval(request: NextRequest, ctx: { userId: string }, cor
   );
 }
 
-async function handleCreation(request: NextRequest, ctx: { userId: string }, correlationId: string): Promise<NextResponse> {
+async function handleCreation(request: NextRequest, correlationId: string): Promise<NextResponse> {
+  const ctx = await assertApiAuthorization(request, 'settlement_create', 'create');
   const body = await request.json();
   const { escrowId, triggerEvent, settlementType, settlementAmount } = body as Record<string, unknown>;
 
@@ -155,7 +165,8 @@ async function handleCreation(request: NextRequest, ctx: { userId: string }, cor
   );
 }
 
-async function handleExecution(request: NextRequest, ctx: { userId: string }, correlationId: string): Promise<NextResponse> {
+async function handleExecution(request: NextRequest, correlationId: string): Promise<NextResponse> {
+  const ctx = await assertApiAuthorization(request, 'settlement_execute', 'execute');
   const body = await request.json();
   const { settlementId } = body as Record<string, unknown>;
 

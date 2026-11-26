@@ -53,6 +53,7 @@ export class InMemoryEventEmitter {
     classification,
     criticality,
     correlationId,
+    eventId,
   }: {
     eventType: string;
     sourceModule: string;
@@ -62,9 +63,11 @@ export class InMemoryEventEmitter {
     classification: EventClassification;
     criticality: EventCriticality;
     correlationId?: string;
+    /** R-2: reuse a deterministic id already persisted by the database. */
+    eventId?: string;
   }): NexCargoEvent<T> {
     return {
-      event_id: crypto.randomUUID(),
+      event_id: eventId || crypto.randomUUID(),
       event_type: eventType,
       timestamp: new Date().toISOString(),
       source_module: sourceModule,

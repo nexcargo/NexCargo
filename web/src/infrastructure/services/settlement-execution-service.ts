@@ -96,34 +96,55 @@ export class SettlementExecutionService {
       };
     }
 
-    // Validate approval status — ONLY APPROVED settlements may execute.
-    // PENDING must be explicitly approved via approve_settlement() SECDEF.
-    if (settlement.approval_status !== 'APPROVED') {
+    // Contract completion precondition (D-I6-02 / I-6.1)
+    // Settlement execution is only permitted when the associated contract has been
+    // completed following valid delivery confirmation and verified POD.
+    // Fail closed: a missing escrow, missing contract linkage, or query error must
+    // never fall through to execute_settlement().
+    const { data: escrowRow, error: escrowError } = await supabase
+      .schema('financial_schema')
+      .from('escrow_records')
+      .select('id, contract_id')
+      .eq('id', settlement.escrow_id)
+      .eq('is_deleted', false)
+      .maybeSingle();
+
+    if (escrowError || !escrowRow?.contract_id) {
       return {
         success: false,
-        action: 'settlement_not_approved',
+        action: 'contract_not_completed',
         shipperId: '',
-        message: `Settlement must be APPROVED before execution, got: ${settlement.approval_status}`,
+        message: escrowError
+          ? `Unable to resolve escrow ${settlement.escrow_id}: ${escrowError.message}`
+          : `Settlement escrow ${settlement.escrow_id} has no associated contract; execution refused`,
       };
     }
 
-    // Validate settlement type
-    if (!VALID_SETTLEMENT_TYPES.includes(settlement.settlement_type)) {
+    const { data: contractRow, error: contractError } = await supabase
+      .schema('logistics_schema')
+      .from('contracts')
+      .select('id, acceptance_status')
+      .eq('id', escrowRow.contract_id)
+      .eq('is_deleted', false)
+      .maybeSingle();
+
+    if (contractError || !contractRow) {
       return {
         success: false,
-        action: 'invalid_settlement_type',
+        action: 'contract_not_completed',
         shipperId: '',
-        message: `Invalid settlement type: ${settlement.settlement_type}`,
+        message: contractError
+          ? `Unable to resolve contract ${escrowRow.contract_id}: ${contractError.message}`
+          : `Contract ${escrowRow.contract_id} not found; settlement execution refused`,
       };
     }
 
-    // Validate trigger event
-    if (!VALID_TRIGGER_EVENTS.includes(settlement.trigger_event)) {
+    if (contractRow.acceptance_status !== 'COMPLETED') {
       return {
         success: false,
-        action: 'invalid_trigger_event',
+        action: 'contract_not_completed',
         shipperId: '',
-        message: `Invalid trigger event: ${settlement.trigger_event}`,
+        message: `Settlement execution requires contract COMPLETED, got: ${contractRow.acceptance_status}`,
       };
     }
 
@@ -164,21 +185,12 @@ export class SettlementExecutionService {
         };
       }
 
-      if (errMsg.includes('NEGATIVE_PAYOUT')) {
+      if (errMsg.includes('CONTRACT_NOT_COMPLETED')) {
         return {
           success: false,
-          action: 'negative_payout',
+          action: 'contract_not_completed',
           shipperId: '',
           message: errMsg,
-        };
-      }
-
-      if (errMsg.includes('UNAUTHORIZED')) {
-        return {
-          success: false,
-          action: 'unauthorized',
-          shipperId: '',
-          message: 'Unauthorized: no authenticated user in SECDEF context',
         };
       }
 

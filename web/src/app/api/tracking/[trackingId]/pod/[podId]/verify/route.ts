@@ -60,11 +60,12 @@ export async function PATCH(
     const podService = new PodSubmissionService();
     await podService.verifyPOD(podId, verify, adminOverride);
 
-    // F-I5-02: verification does not itself complete the shipment. Completion is a separate
-    // transition (POST /api/tracking/[trackingId]/status or completeAfterPODVVerification)
-    // and TrackingOrchestratorService refuses COMPLETED without a VERIFIED POD (MOD-003 §7.5).
-
-    return NextResponse.json({ success: true });
+    // F-I5-02: verification does not itself complete the shipment. Completion is a
+    // separate explicit transition (POST /api/tracking/[trackingId]/complete or
+    // POST /api/tracking/[trackingId]/status). Keeping the two operations separate
+    // is a deliberate authority boundary: only the completion endpoint/orchestrator
+    // may move tracking to COMPLETED, and it refuses to do so without a VERIFIED POD.
+    return NextResponse.json({ success: true, verificationStatus: verify ? 'VERIFIED' : 'REJECTED' });
   } catch (error) {
     console.error('[PodVerify] Error:', error);
     

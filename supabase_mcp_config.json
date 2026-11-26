@@ -1,12 +1,16 @@
 {
   "mcpServers": {
     "supabase-postgres": {
-      "command": "npx",
+      "command": "powershell.exe",
       "args": [
-        "-y",
-        "@modelcontextprotocol/server-postgres",
-        "postgresql://postgres:8AJEEDHhcWQ2V@db.cvdggspiudmudbbdkjrc.supabase.co:5432/postgres"
-      ]
+        "-NoProfile",
+        "-NonInteractive",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-File",
+        "scripts/start-supabase-mcp.ps1"
+      ],
+      "env": {}
     }
   }
 }

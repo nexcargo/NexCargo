@@ -1,0 +1,13 @@
+# Local-only credential artifacts — never commit secrets.
+# MCP passwords are stored in Windows Credential Manager
+# (target: NexCargo/Supabase/Development/Postgres), not in files.
+supabase_mcp_config.local.json
+.pgpass
+.pgpass.conf
+
+# Environment files carry provider keys and database credentials. web/.gitignore
+# already excludes .env*; this repo-level rule keeps a stray root-level file from
+# being tracked. Example files are the only env artifacts that may be committed.
+.env
+.env.*
+!.env.example
