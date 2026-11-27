@@ -16,8 +16,6 @@ import type { UserRole } from '@/shared/types/enums';
 import { DocumentStatus, RenewalStatus, OperationalImpact, SignatureVerificationMethod, RelationshipType } from '../../domain/enums';
 import { ErrorCode, AppError, NotFoundError } from '@/shared/errors/app-errors';
 
-type AdminClient = ReturnType<typeof createAdminClient>;
-
 // ============================================================
 // Input types for repository methods
 // ============================================================

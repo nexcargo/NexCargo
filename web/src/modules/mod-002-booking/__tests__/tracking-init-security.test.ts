@@ -2,7 +2,7 @@
 // Workstream B: Validates POST /api/tracking/init auth guard and RBAC registry
 // Uses vi.mock at module level for proper hoisting
 
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { NextRequest } from 'next/server';
 import { evaluateRBAC } from '@/modules/mod-001-marketplace/infrastructure/integrations/integration-wiring';
 

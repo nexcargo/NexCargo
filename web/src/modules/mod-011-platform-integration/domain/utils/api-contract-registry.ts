@@ -5,7 +5,7 @@
 // Per MOD-011 §5.1 (Contract-First Principle): All integrations MUST be defined BEFORE implementation.
 
 import type { IntegrationContract, ApiEndpointDefinition, ApiVersionRecord } from '@/modules/mod-011-platform-integration/domain/types/integration-contracts';
-import type { BaseContractSchema, ApiContractStatus } from '@/shared/standards/api-contract-schema';
+import type { BaseContractSchema } from '@/shared/standards/api-contract-schema';
 import { validateIntegrationContract, validateApiEndpoint } from '@/modules/mod-011-platform-integration/domain/utils/contract-validator';
 import { isValidSemver } from '@/shared/standards/api-contract-schema';
 

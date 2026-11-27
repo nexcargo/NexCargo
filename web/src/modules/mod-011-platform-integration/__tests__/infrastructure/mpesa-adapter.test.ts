@@ -5,7 +5,7 @@
 import { describe, it, expect, beforeEach } from 'vitest';
 import { MpesaAdapter } from '../../infrastructure/adapters/mpesa.adapter';
 import { MobileMoneyProvider, MobileMoneyTransactionStatus, MobileMoneyErrorCategory, MobileMoneyAuthMethod } from '../../infrastructure/adapters/mobile-money.types';
-import type { MobileMoneyPaymentRequest } from '../../infrastructure/adapters/mobile-money.types';
+import type { MobileMoneyPaymentRequest, MobileMoneyPaymentResponse } from '../../infrastructure/adapters/mobile-money.types';
 
 describe('MpesaAdapter', () => {
   let adapter: MpesaAdapter;
@@ -165,7 +165,7 @@ describe('MpesaAdapter', () => {
       const result = await adapter.queryTransaction(ref);
       expect(result).not.toHaveProperty('errorCode');
       if ('transactionId' in result && result) {
-        expect((result as any).referenceId).toBe(ref);
+        expect((result as MobileMoneyPaymentResponse).referenceId).toBe(ref);
       }
     });
 

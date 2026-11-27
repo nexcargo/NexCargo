@@ -11,14 +11,9 @@
 // 6.6 Dispute & Refund Structuring — refund instruction validation
 // 6.7 Financial Audit & Reporting — audit record validation
 
-import type {
-  SettlementRequestObject, FinancialLedgerMirrorObject, CurrencyConversionRecord,
-  RefundInstructionObject, TransactionFeeRecord, PayoutInstructionObject, FinancialAuditRecord,
-} from '../types/entities';
 import type { SettlementType, DebitCreditType, LedgerEntryType } from '../enums';
 import type { RecipientChannel } from '../enums';
-import type { AuditType, AuditVerificationStatus } from '../enums';
-import type { EscrowState, CurrencyCode } from '@/shared/types/enums';
+import type { CurrencyCode } from '@/shared/types/enums';
 import { ValidationError } from '@/shared/errors/app-errors';
 
 // ============================================================

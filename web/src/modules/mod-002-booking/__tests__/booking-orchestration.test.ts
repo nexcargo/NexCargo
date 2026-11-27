@@ -62,12 +62,12 @@ describe('MOD-002 Booking Orchestration — C2-Increment 003', () => {
     // Restore any previous spy, then set fresh baseline
     if (alignSpy) { alignSpy.mockRestore(); }
     alignSpy = vi.spyOn(alignmentModule, 'validateOfferListingAlignment');
-    alignSpy.mockImplementation((_l: Record<string, unknown>, _o: Record<string, unknown>) => alignmentPassResult);
+    alignSpy.mockImplementation((_l: Record<string, unknown>, _o: Record<string, unknown>) => { void _l; void _o; return alignmentPassResult; });
   });
 
   function overrideAlign(throwFn: () => void) {
     if (!alignSpy) throw new Error('alignSpy not init');
-    alignSpy.mockImplementation((_l: Record<string, unknown>, _o: Record<string, unknown>) => { throwFn(); return alignmentPassResult; });
+    alignSpy.mockImplementation((_l: Record<string, unknown>, _o: Record<string, unknown>) => { void _l; void _o; throwFn(); return alignmentPassResult; });
   }
 
   describe('Context validation', () => {

@@ -4,7 +4,7 @@
 // No runtime enforcement — validation results feed into governance workflows.
 
 import { IntegrationProviderType, IntegrationProtocolType, IntegrationAuthMethod, HttpMethod } from '@/modules/mod-011-platform-integration/domain/types/integration-contracts';
-import type { IntegrationContract, ApiEndpointDefinition, ApiVersionRecord } from '@/modules/mod-011-platform-integration/domain/types/integration-contracts';
+import type { IntegrationContract, ApiEndpointDefinition } from '@/modules/mod-011-platform-integration/domain/types/integration-contracts';
 import { BaseContractSchema, ApiContractStatus } from '@/shared/standards/api-contract-schema';
 import { isValidSemver, incrementVersion } from '@/shared/standards/api-contract-schema';
 

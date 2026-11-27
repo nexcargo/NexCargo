@@ -13,9 +13,8 @@
 // - Preserve database idempotency and enforce application-layer idempotency.
 // - No arbitrary client-controlled identity, amount, currency, escrow or state transitions.
 
-import { IPaymentIntentRepository, type PaymentIntentRecord } from '@/modules/mod-005-escrow/infrastructure/repositories/payment-intent-repository';
-import { IMobileMoneyAdapter, type IMobileMoneyAdapter as MobileMoneyAdapterType } from '@/modules/mod-011-platform-integration/infrastructure/adapters/base.adapter';
-import { MobileMoneyProvider, type MobileMoneyProvider as MProvider, type MobileMoneyPaymentResponse } from '@/modules/mod-011-platform-integration/infrastructure/adapters/mobile-money.types';
+import type { PaymentIntentRecord } from '@/modules/mod-005-escrow/infrastructure/repositories/payment-intent-repository';
+import type { MobileMoneyProvider as MProvider } from '@/modules/mod-011-platform-integration/infrastructure/adapters/mobile-money.types';
 import { CurrencyCode, EscrowState as EscrowStateEnum, PaymentMethod } from '@/shared/types/enums';
 import { validateEscrowTransition } from './escrow-state-machine';
 import { ValidationError } from '@/shared/errors/app-errors';
@@ -193,6 +192,7 @@ export async function processProviderCallback(
   signatureHeader: string | undefined,
   _provider?: MProvider,
 ): Promise<ProcessCallbackResult> {
+  void _provider;
   // Verification boundary per MOD-011 §7.6: webhooks MUST be signed and verifiable
   const isValid = await verifyMockWebhookSignature(rawBody, signatureHeader);
   if (!isValid) {

@@ -4,7 +4,7 @@
 // Per MOD-011 §7.5 (Event Integrity Rule): External events MUST be immutable after ingestion.
 // Per MOD-011 §7.7 (Neutrality Rule): Data mapping layer is required for each integration.
 
-import type { EnterpriseIntegrationAdapter, TargetSystem, AdapterType, SyncFrequency } from '@/modules/mod-011-platform-integration/domain/types/enterprise-gateway';
+import type { EnterpriseIntegrationAdapter } from '@/modules/mod-011-platform-integration/domain/types/enterprise-gateway';
 
 /**
  * Validation result for an integration adapter.

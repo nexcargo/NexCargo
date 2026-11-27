@@ -4,7 +4,6 @@
 // Scope: Type-safe data access for financial_schema.settlement_requests.
 
 import { BaseEntity } from '@/shared/base-classes/base-entity';
-import type { CurrencyCode, EscrowState } from '@/shared/types/enums';
 import type { SupabaseBaseRepository } from '@/infrastructure/repositories/base-repository';
 
 /**

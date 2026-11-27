@@ -41,11 +41,13 @@ export function GPSToggleSwitch({ trackingId, className }: GPSToggleSwitchProps)
   }, [trackingId]);
 
   useEffect(() => {
-    // Initial fetch
-    fetchLastLocation();
+    // Defer the initial fetch out of the synchronous effect body; fetchLastLocation updates state,
+    // and calling it directly during commit would trigger a cascading render.
+    const initialFetchTimer = setTimeout(fetchLastLocation, 0);
     // Set up polling
     intervalRef.current = setInterval(fetchLastLocation, POLL_INTERVAL_MS);
     return () => {
+      clearTimeout(initialFetchTimer);
       if (intervalRef.current) clearInterval(intervalRef.current);
     };
   }, [fetchLastLocation]);

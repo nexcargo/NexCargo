@@ -4,7 +4,6 @@
 // Scope: On-demand reconciliation comparing internal financial records with available provider confirmations.
 //        Does NOT do scheduled batch reconciliation (deferred per ESS-001F §8.2).
 
-import { CurrencyCode, PaymentMethod } from '@/shared/types/enums';
 import type { FinancialLedgerEntryRecord } from '@/modules/mod-013-financial-infrastructure/infrastructure/repositories/financial-ledger-repository';
 import type { SettlementRequestRecord } from '@/modules/mod-013-financial-infrastructure/infrastructure/repositories/settlement-request-repository';
 import type { PaymentIntentRecord } from '@/modules/mod-005-escrow/infrastructure/repositories/payment-intent-repository';

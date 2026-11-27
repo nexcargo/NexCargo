@@ -3,15 +3,6 @@ import { DATABASE_URL } from '@/lib/env';
 
 const BUCKET_NAME = 'nexcargo-documents';
 const MAX_FILE_SIZE_BYTES = 25 * 1024 * 1024; // 25MB per MOD-004 §7.3
-const ALLOWED_CONTENT_TYPES = [
-  'application/pdf',
-  'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-  'image/jpeg',
-  'image/png',
-  'image/tiff',
-  'image/vnd.ms-photo',
-];
 
 const ALLOWED_EXTENSIONS = new Set(['.pdf', '.docx', '.xlsx', '.jpg', '.jpeg', '.png', '.tiff', '.tif']);
 
@@ -31,18 +22,6 @@ function getAdminClient() {
     });
   }
   return adminClientInstance;
-}
-
-// Client-facing instance for read/download operations (respects RLS)
-let clientInstance: ReturnType<typeof createClient> | null = null;
-
-function getClient() {
-  if (!clientInstance) {
-    clientInstance = createClient(DATABASE_URL, process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!, {
-      auth: { autoRefreshToken: false, persistSession: false },
-    });
-  }
-  return clientInstance;
 }
 
 export interface FileUploadResult {
@@ -73,7 +52,7 @@ export function constructPath(
   version?: number,
   filename?: string,
 ): string {
-  let parts = [linkedEntityType, linkedEntityId, documentId];
+  const parts = [linkedEntityType, linkedEntityId, documentId];
   if (version !== undefined) {
     parts.push(String(version));
   }

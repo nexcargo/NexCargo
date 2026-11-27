@@ -13,7 +13,7 @@ const alignmentPassResult = {
 
 // Mock alignment validator at module level (hoists alongside other mocks)
 vi.spyOn(alignmentModule, 'validateOfferListingAlignment').mockImplementation(
-  (_listing, _offer) => alignmentPassResult,
+  (_listing, _offer) => { void _listing; void _offer; return alignmentPassResult; },
 );
 
 // Use vi.doMock so it takes effect during beforeEach, not module load

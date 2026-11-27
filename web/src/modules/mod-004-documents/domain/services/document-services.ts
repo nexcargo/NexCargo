@@ -14,9 +14,6 @@ const MAX_FILE_HASH_LENGTH = 256; // SHA-256 hex representation
 const MIN_CONTENT_SNAPSHOT_FIELDS = 1;
 const MAX_DOCUMENT_VERSIONS = 100; // Soft cap to prevent unbounded version chains
 
-/** Configurable notification schedules per MOD-004 §4.7 */
-const DEFAULT_EXPIRY_SCHEDULES = [90, 60, 30, 7, 1]; // days before expiry
-
 /** Supported formats for document acceptance (design-time placeholder per §7.3) */
 const SUPPORTED_FORMATS = ['PDF', 'DOCX', 'XLSX', 'JPG', 'PNG', 'TIFF'];
 

@@ -5,7 +5,6 @@
 import { describe, it, expect } from 'vitest';
 import {
   MobileMoneyProvider,
-  MobileMoneyChannelType,
   MobileMoneyTransactionStatus,
   MobileMoneyErrorCategory,
   MobileMoneyAuthMethod,

@@ -8,7 +8,6 @@
 import { EscrowState } from '@/shared/types/enums';
 import { validateEscrowTransition } from '@/modules/mod-005-escrow/domain/services/escrow-state-machine';
 import { ValidationError } from '@/shared/errors/app-errors';
-import type { PaymentIntentStatus } from '@/modules/mod-005-escrow/domain/enums';
 
 // ============================================================
 // Types
@@ -84,7 +83,7 @@ export function validateSettlementCreation(
   const expectedFinalState = FINAL_SETTLEMENT_STATE[input.settlementType] ?? EscrowState.FINAL_RELEASE;
   try {
     validateEscrowTransition(currentEscrowState, expectedFinalState);
-  } catch (e) {
+  } catch {
     throw new ValidationError(
       `State transition ${currentEscrowState} → ${expectedFinalState} invalid for ${input.settlementType} settlement`,
     );

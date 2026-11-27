@@ -6,10 +6,8 @@
 
 'use client';
 
-import React, { useState, useEffect, createContext, useContext, useCallback, type ReactNode } from 'react';
+import React, { useState, createContext, useContext, useCallback, type ReactNode } from 'react';
 import { cn } from '../utils';
-
-type IconElement = React.ReactElement;
 
 // Toast types and interfaces
 export interface ToastMessage {
@@ -43,6 +41,10 @@ export interface ToastProviderProps {
 export function ToastProvider({ children, maxToasts = 3, position = 'top-right' }: ToastProviderProps) {
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
 
+  const removeToast = useCallback((id: string) => {
+    setToasts((prev) => prev.filter((t) => t.id !== id));
+  }, []);
+
   const addToast = useCallback((message: string, variant: ToastMessage['variant'] = 'info', duration = 4000) => {
     const id = `toast-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
     const newToast: ToastMessage = { id, message, variant, duration };
@@ -60,11 +62,7 @@ export function ToastProvider({ children, maxToasts = 3, position = 'top-right' 
         removeToast(id);
       }, duration);
     }
-  }, [maxToasts]);
-
-  const removeToast = useCallback((id: string) => {
-    setToasts((prev) => prev.filter((t) => t.id !== id));
-  }, []);
+  }, [maxToasts, removeToast]);
 
   const contextValue = React.useMemo(() => ({ toasts, addToast, removeToast }), [toasts, addToast, removeToast]);
 

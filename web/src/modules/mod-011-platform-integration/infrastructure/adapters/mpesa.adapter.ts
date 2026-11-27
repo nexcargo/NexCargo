@@ -144,6 +144,7 @@ export class MpesaAdapter implements IMobileMoneyAdapter {
     referenceId: string,
     _transactionId?: string
   ): Promise<MobileMoneyPaymentResponse | MobileMoneyError> {
+    void _transactionId;
     const authCheck = this.validateAuth();
     if (authCheck) return authCheck;
 

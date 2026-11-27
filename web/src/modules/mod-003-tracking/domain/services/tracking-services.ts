@@ -2,13 +2,8 @@
 // Wave 2 — Stage 2B, Increment 1 — Authorized per HAOSTAGE2B-AUTH-001 (D-S2B-001)
 // Reference: MOD-003 §4 Core Domain Entities validation rules
 
-import { ShipmentStatus } from '@/shared/types/enums';
 import { ValidationError } from '@/shared/errors/app-errors';
-import type {
-  ShipmentTrackingRecord, GpsLocationUpdate, ProofOfDelivery,
-  DriverIdentityVerificationEvent, BorderCrossingEvent, VisibilitySnapshot,
-} from '../types/entities';
-import type { PodSubmissionMethod, PodVerificationStatus, VerificationMethod, VerificationStatus, VisibilityLevel } from '../enums';
+import type { PodSubmissionMethod, VerificationMethod, VisibilityLevel } from '../enums';
 
 // ============================================================
 // GPS Constants for validation per MOD-003 §4.5

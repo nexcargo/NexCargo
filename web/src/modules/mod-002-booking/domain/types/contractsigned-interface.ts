@@ -8,8 +8,6 @@
 // The interface describes the data structure that would be passed when ContractSigned occurs.
 // No EventEmitter, EventBus, or emit() calls appear in this file.
 
-import type { ContractStatus } from './entities';
-
 /**
  * ContractSigned interface schema — design-time contract for downstream consumers.
  * Per MOD-002 §8 (Event Model — Specification Only):

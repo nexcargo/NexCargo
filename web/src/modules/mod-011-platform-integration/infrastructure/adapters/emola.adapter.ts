@@ -6,7 +6,6 @@
 import type {
   IMobileMoneyAdapter,
   MobileMoneyCredentials,
-  RetryConfiguration,
 } from './base.adapter';
 import { DEFAULT_MOBILE_MONEY_RETRY_POLICY, normalizePhoneForAdapter } from './base.adapter';
 import {
@@ -17,7 +16,6 @@ import {
   MobileMoneyPaymentResponse,
   MobileMoneyError,
   MobileMoneyWebhookPayload,
-  MobileMoneyAuthMethod,
 } from './mobile-money.types';
 import type { MobileMoneyHealthStatus } from './base.adapter';
 import { verifyWebhookSignature, parseStatus, calculateFee } from './mkesh.helpers';

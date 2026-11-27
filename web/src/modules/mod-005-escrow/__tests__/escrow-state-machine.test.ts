@@ -140,7 +140,7 @@ describe('MOD-005 Escrow State Machine â€” Error Messages', () => {
     } catch (error) {
       expect(error).toBeInstanceOf(ValidationError);
       if (error instanceof ValidationError) {
-        expect((error as any).details).toEqual(expect.objectContaining({
+        expect(error.details).toEqual(expect.objectContaining({
           currentStatus: EscrowState.PENDING_CREATION,
           targetStatus: EscrowState.ESCROW_CLOSED,
         }));
@@ -155,7 +155,7 @@ describe('MOD-005 Escrow State Machine â€” Error Messages', () => {
     } catch (error) {
       expect(error).toBeInstanceOf(ValidationError);
       if (error instanceof ValidationError) {
-        expect((error as any).details.allowedTransitions).toContain(EscrowState.FUNDS_LOCKED);
+        expect(error.details?.allowedTransitions).toContain(EscrowState.FUNDS_LOCKED);
       }
     }
   });

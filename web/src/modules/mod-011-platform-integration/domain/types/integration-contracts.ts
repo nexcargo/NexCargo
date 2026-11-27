@@ -2,7 +2,7 @@
 // Authoritative source: MOD-011 §4.1 (Integration Contract Object) + §4.2 (API Endpoint Definition) + §4.6 (API Version Record)
 // Implements exit criteria X-01: ≥3 TypeScript interfaces with full attribute sets from MOD-011 spec
 
-import { BaseContractSchema, ApiContractStatus } from '@/shared/standards/api-contract-schema';
+import { BaseContractSchema } from '@/shared/standards/api-contract-schema';
 
 /**
  * Provider type enum per MOD-011 §4.1

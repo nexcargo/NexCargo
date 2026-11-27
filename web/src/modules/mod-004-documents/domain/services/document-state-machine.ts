@@ -13,7 +13,6 @@
 //   TERMINAL: ARCHIVED (only terminal state)
 
 import { ValidationError } from '@/shared/errors/app-errors';
-import type { RenewalStatus } from '../enums';
 import { DocumentStatus } from '../enums';
 
 /** Combined document status union for state machine operations */

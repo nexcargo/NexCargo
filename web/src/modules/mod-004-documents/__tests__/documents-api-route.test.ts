@@ -536,7 +536,6 @@ describe('C. Repository Method Signatures — New C7-004 Methods', () => {
   });
 
   it('create method exists with correct signature accepting DocumentCreateInput', async () => {
-    const { DocumentRepository } = await import('@/modules/mod-004-documents/infrastructure/repositories/document-repository');
     expect(typeof repo.create).toBe('function');
 
     const input: DocumentCreateInput = {

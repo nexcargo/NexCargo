@@ -8,7 +8,7 @@ import { TrackingEventRepository } from '../../infrastructure/repositories/track
 import { PodRepository } from '../../infrastructure/repositories/pod-repository';
 import type { CreateTrackingRecordParams, TrackingRecordApiShape } from '../../infrastructure/repositories/tracking-record-repository';
 import type { CreateTrackingEventParams } from '../../infrastructure/repositories/tracking-event-repository';
-import { applyTrackingTransition, isTrackingTerminal } from '@/modules/mod-003-tracking/domain/services/tracking-state-machine';
+import { applyTrackingTransition } from '@/modules/mod-003-tracking/domain/services/tracking-state-machine';
 import { ValidationError } from '@/shared/errors/app-errors';
 import { ShipmentStatus, EventClassification, EventCriticality } from '@/shared/types/enums';
 import { createClient } from '@/lib/supabase/server';

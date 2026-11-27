@@ -1,12 +1,10 @@
-﻿// NexCargo MOD-005 â€” Escrow Domain Services Tests
-// Wave 2 â€” Phase 2A, Increment 1 â€” Authorized per HAO-MOD005-INC1
-// Reference: MOD-005 Â§6 (Responsibilities)
+// NexCargo MOD-005 — Escrow Domain Services Tests
+// Wave 2 — Phase 2A, Increment 1 — Authorized per HAO-MOD005-INC1
+// Reference: MOD-005 §6 (Responsibilities)
 
 import { describe, it, expect, beforeEach } from 'vitest';
 import {
   validatePaymentIntent,
-  checkIdempotencyKey,
-  registerIdempotencyKey,
   validateSettlementRequest,
   validateDisputeCreation,
   compareStates,
@@ -17,12 +15,12 @@ import { CurrencyCode } from '@/shared/types/enums';
 
 beforeEach(() => {
   // Clear idempotency key registry between tests
-  (globalThis as any).__processedKeys__ = new Map();
+  (globalThis as unknown as Record<string, unknown>).__processedKeys__ = new Map();
 });
 
 // ============================================================
 // Payment Intent Service Tests
-// Per MOD-005 Â§6.4 â€” Payment Method Orchestration
+// Per MOD-005 §6.4 — Payment Method Orchestration
 // ============================================================
 
 describe('MOD-005 Payment Intent Validation', () => {
@@ -30,7 +28,7 @@ describe('MOD-005 Payment Intent Validation', () => {
     expect(() => validatePaymentIntent({
       escrowId: 'test-escrow-id',
       amount: 1000,
-      currency: CurrencyCode.MZN as any,
+      currency: CurrencyCode.MZN,
       paymentMethodType: 'MPESA',
       idempotencyKey: 'key-001',
     })).not.toThrow();
@@ -41,7 +39,7 @@ describe('MOD-005 Payment Intent Validation', () => {
       validatePaymentIntent({
         escrowId: '',
         amount: 1000,
-        currency: CurrencyCode.USD as any,
+        currency: CurrencyCode.USD,
         paymentMethodType: 'CARD',
         idempotencyKey: 'key-002',
       });
@@ -56,7 +54,7 @@ describe('MOD-005 Payment Intent Validation', () => {
       validatePaymentIntent({
         escrowId: 'test-escrow-id',
         amount: 0,
-        currency: CurrencyCode.USD as any,
+        currency: CurrencyCode.USD,
         paymentMethodType: 'CARD',
         idempotencyKey: 'key-003',
       });
@@ -69,7 +67,7 @@ describe('MOD-005 Payment Intent Validation', () => {
       validatePaymentIntent({
         escrowId: 'test-escrow-id',
         amount: -100,
-        currency: CurrencyCode.USD as any,
+        currency: CurrencyCode.USD,
         paymentMethodType: 'BANK_TRANSFER',
         idempotencyKey: 'key-004',
       });
@@ -84,7 +82,7 @@ describe('MOD-005 Payment Intent Validation', () => {
       validatePaymentIntent({
         escrowId: 'test-escrow-id',
         amount: 500,
-        currency: CurrencyCode.ZAR as any,
+        currency: CurrencyCode.ZAR,
         paymentMethodType: 'PAYPAL',
         idempotencyKey: '',
       });
@@ -99,7 +97,7 @@ describe('MOD-005 Payment Intent Validation', () => {
       validatePaymentIntent({
         escrowId: 'test-escrow-id',
         amount: 500,
-        currency: CurrencyCode.MZN as any,
+        currency: CurrencyCode.MZN,
         paymentMethodType: 'INVALID_METHOD',
         idempotencyKey: 'key-005',
       });
@@ -115,7 +113,7 @@ describe('MOD-005 Payment Intent Validation', () => {
       expect(() => validatePaymentIntent({
         escrowId: 'test-escrow',
         amount: 100,
-        currency: CurrencyCode.MZN as any,
+        currency: CurrencyCode.MZN,
         paymentMethodType: method,
         idempotencyKey: `key-${method}`,
       })).not.toThrow();
@@ -185,7 +183,7 @@ describe('MOD-005 Settlement Request Validation', () => {
 
 // ============================================================
 // Dispute Management Tests
-// Per MOD-005 Â§6.5 â€” Dispute Management
+// Per MOD-005 §6.5 — Dispute Management
 // ============================================================
 
 describe('MOD-005 Dispute Creation Validation', () => {
@@ -247,7 +245,7 @@ describe('MOD-005 Dispute Creation Validation', () => {
 
 // ============================================================
 // Reconciliation Structuring Tests
-// Per MOD-005 Â§6.3 â€” Reconciliation Structuring
+// Per MOD-005 §6.3 — Reconciliation Structuring
 // ============================================================
 
 describe('MOD-005 State Comparison / Reconciliation', () => {
@@ -281,7 +279,7 @@ describe('MOD-005 State Comparison / Reconciliation', () => {
 
 // ============================================================
 // Digital Wallet Balance Calculation Tests
-// Per MOD-005 Â§6.6 â€” Digital Wallet Representation
+// Per MOD-005 §6.6 — Digital Wallet Representation
 // ============================================================
 
 describe('MOD-005 Derived Balance Calculation', () => {

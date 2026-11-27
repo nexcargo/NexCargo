@@ -4,7 +4,6 @@
 
 import { MobileMoneyTransactionStatus } from './mobile-money.types';
 import type { RetryConfiguration } from './base.adapter';
-import { DEFAULT_MOBILE_MONEY_RETRY_POLICY } from './base.adapter';
 
 /**
  * Computes HMAC-SHA256 signature for webhook payload verification.

@@ -3,7 +3,7 @@
 // Uses vi.mock at module level for proper hoisting
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { NextRequest, NextResponse } from 'next/server';
+import { NextRequest } from 'next/server';
 
 const mockUser = {
   id: 'shipper-user-1',

@@ -55,7 +55,7 @@ export async function executeMOD002Handoff(context: HandoffContext): Promise<Han
   // Phase 0: Validate required context
   if (!context.userId || !context.matchId || !context.listingId || !context.offerId) {
     throw new ValidationError('Handoff context requires userId, matchId, listingId, and offerId', {
-      missingFields: Object.entries(context).filter(([_, v]) => !v).map(([k]) => k),
+      missingFields: Object.entries(context).filter(([, v]) => !v).map(([k]) => k),
     });
   }
 

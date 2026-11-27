@@ -12,7 +12,7 @@ import { MpesaAdapter } from '../../infrastructure/adapters/mpesa.adapter';
 import { MkeshAdapter } from '../../infrastructure/adapters/mkesh.adapter';
 import { EMolaAdapter } from '../../infrastructure/adapters/emola.adapter';
 import { MobileMoneyProvider, MobileMoneyAuthMethod, MobileMoneyTransactionStatus } from '../../infrastructure/adapters/mobile-money.types';
-import type { IMobileMoneyAdapter, MobileMoneyCredentials } from '../../infrastructure/adapters/base.adapter';
+import type { IMobileMoneyAdapter } from '../../infrastructure/adapters/base.adapter';
 
 describe('MOD-011 MobileMoneyGateway', () => {
   let gateway: MobileMoneyGateway;

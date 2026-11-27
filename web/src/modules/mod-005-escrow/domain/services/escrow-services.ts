@@ -10,9 +10,7 @@
 // 6.5 Dispute Management (holds and resolution)
 // 6.6 Digital Wallet Representation
 
-import type { EscrowAccount } from '../types/entities';
-import type { PaymentIntentStatus, SettlementStatus, DisputeStatus, ResolutionStatus } from '../enums';
-import type { EscrowState, CurrencyCode } from '@/shared/types/enums';
+import type { CurrencyCode } from '@/shared/types/enums';
 import { ValidationError } from '@/shared/errors/app-errors';
 
 // ============================================================
@@ -48,7 +46,7 @@ export function validatePaymentIntent(input: CreatePaymentIntentInput): void {
 }
 
 /** Track duplicate payment intent by idempotency key — returns null if unique, or existing intent info if duplicate */
-let processedKeys = new Map<string, { escrowId: string; status: string }>();
+const processedKeys = new Map<string, { escrowId: string; status: string }>();
 
 export function checkIdempotencyKey(idempotencyKey: string): { isUnique: boolean; existingEscrowId?: string } {
   const existing = processedKeys.get(idempotencyKey);

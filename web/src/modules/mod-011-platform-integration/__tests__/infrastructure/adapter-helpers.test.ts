@@ -5,7 +5,7 @@
 import { describe, it, expect } from 'vitest';
 import { normalizePhone } from '../../infrastructure/adapters/base.adapter';
 import { parseStatus } from '../../infrastructure/adapters/mkesh.helpers';
-import { MobileMoneyTransactionStatus, MobileMoneyErrorCategory } from '../../infrastructure/adapters/mobile-money.types';
+import { MobileMoneyTransactionStatus } from '../../infrastructure/adapters/mobile-money.types';
 
 describe('MOD-011 Adapter Helpers', () => {
   describe('normalizePhone', () => {

@@ -3,7 +3,7 @@
 // Scope: Validate DISPUTE_HOLD transitions, state machine enforcement, resolution handling.
 
 import { describe, it, expect } from 'vitest';
-import { prepareDisputeHold, prepareDisputeResolution } from '@/modules/mod-005-escrow/domain/services/dispute-hold-service';
+import { prepareDisputeHold, prepareDisputeResolution, type DisputeResolutionOutcome } from '@/modules/mod-005-escrow/domain/services/dispute-hold-service';
 import { ValidationError } from '@/shared/errors/app-errors';
 
 describe('prepareDisputeHold', () => {
@@ -45,7 +45,7 @@ describe('prepareDisputeResolution', () => {
   });
 
   it('rejects invalid outcome', () => {
-    expect(() => prepareDisputeResolution({ escrowId: 'escrow-001', outcome: 'INVALID' as any }))
+    expect(() => prepareDisputeResolution({ escrowId: 'escrow-001', outcome: 'INVALID' as unknown as DisputeResolutionOutcome['outcome'] }))
       .toThrow(ValidationError);
   });
 

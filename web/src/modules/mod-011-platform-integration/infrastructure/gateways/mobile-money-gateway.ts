@@ -5,12 +5,10 @@
 
 import type {
   IMobileMoneyAdapter,
-  RetryConfiguration,
   MobileMoneyHealthStatus,
 } from '../adapters/base.adapter';
 import {
   MobileMoneyProvider,
-  MobileMoneyTransactionStatus,
   MobileMoneyErrorCategory,
   MobileMoneyPaymentRequest,
   MobileMoneyPaymentResponse,
