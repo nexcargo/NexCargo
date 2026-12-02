@@ -63,7 +63,10 @@ export async function POST(request: NextRequest) {
 
     return NextResponse.json(
       wrapInContractFramework(result, correlationId),
-      { status: result.success ? 201 : 400, headers: { 'x-correlation-id': correlationId } },
+      {
+        status: result.httpStatus ?? (result.success ? 201 : 400),
+        headers: { 'x-correlation-id': correlationId },
+      },
     );
   } catch (error) {
     if (error instanceof ValidationError) {
@@ -79,7 +82,7 @@ export async function POST(request: NextRequest) {
       );
     }
     return NextResponse.json(
-      wrapInContractFramework({ error: 'Internal server error', details: (error as Error).message, code: 'ERR_1099' }, correlationId),
+      wrapInContractFramework({ error: 'Internal server error', code: 'ERR_1099' }, correlationId),
       { status: 500, headers: { 'x-correlation-id': correlationId } },
     );
   }

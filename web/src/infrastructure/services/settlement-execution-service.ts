@@ -26,7 +26,13 @@ export interface SettlementExecutionResult {
   feePercentage?: number;
   escrowStateAfter?: string;
   transactionReference?: string;
+  instructionReference?: string;
   ledgerEntriesCreated?: number;
+  ledgerStatus?: string;
+  fundsMoved?: boolean;
+  externalExecution?: string;
+  awaitingConfirmation?: boolean;
+  remainingBalanceBefore?: number;
   message: string;
 }
 
@@ -65,14 +71,16 @@ export class SettlementExecutionService {
       };
     }
 
-    // Validate approval status — ONLY APPROVED settlements may execute.
+    // Validate approval status — only APPROVED settlements may be instructed.
     // PENDING must be explicitly approved via approve_settlement() SECDEF.
-    if (settlement.approval_status !== 'APPROVED') {
+    // EXECUTED is allowed through so the RPC can return the confirmed outcome
+    // idempotently instead of reporting a spurious failure.
+    if (settlement.approval_status !== 'APPROVED' && settlement.approval_status !== 'EXECUTED') {
       return {
         success: false,
         action: 'settlement_not_approved',
         shipperId: '',
-        message: `Settlement must be APPROVED before execution, got: ${settlement.approval_status}`,
+        message: `Settlement must be APPROVED before instruction, got: ${settlement.approval_status}`,
       };
     }
 
@@ -197,7 +205,31 @@ export class SettlementExecutionService {
       throw new Error(`Settlement execution failed: ${errMsg}`);
     }
 
-    return data as SettlementExecutionResult;
+    // The RPC returns snake_case jsonb. Map it explicitly so callers never treat
+    // an instruction as a completed movement.
+    const raw = (data ?? {}) as Record<string, unknown>;
+    return {
+      success: raw.success === true,
+      action: String(raw.action ?? 'settlement_instruction_issued'),
+      settlementId: raw.settlement_id ? String(raw.settlement_id) : undefined,
+      escrowId: raw.escrow_id ? String(raw.escrow_id) : undefined,
+      shipperId: String(raw.shipper_id ?? ''),
+      authoritativeAmount: Number(raw.authoritative_amount ?? 0) || undefined,
+      platformFee: Number(raw.platform_fee ?? 0) || undefined,
+      transporterPayout: Number(raw.transporter_payout ?? 0) || undefined,
+      currency: raw.currency ? String(raw.currency) : undefined,
+      feePercentage: Number(raw.fee_percentage ?? 0) || undefined,
+      escrowStateAfter: raw.escrow_state_after ? String(raw.escrow_state_after) : undefined,
+      transactionReference: raw.transaction_reference ? String(raw.transaction_reference) : undefined,
+      instructionReference: raw.instruction_reference ? String(raw.instruction_reference) : undefined,
+      ledgerEntriesCreated: Number(raw.ledger_entries_created ?? 0) || undefined,
+      ledgerStatus: raw.ledger_status ? String(raw.ledger_status) : undefined,
+      fundsMoved: raw.funds_moved === true,
+      externalExecution: raw.external_execution ? String(raw.external_execution) : undefined,
+      awaitingConfirmation: raw.awaiting_confirmation === true,
+      remainingBalanceBefore: Number(raw.remaining_balance_before ?? 0) || undefined,
+      message: String(raw.message ?? 'Settlement instruction issued.'),
+    };
   }
 
   /**
@@ -281,8 +313,10 @@ export class SettlementExecutionService {
       return { success: false, message: 'Escrow not found' };
     }
 
-    // Validate escrow state can accept settlement
-    const validStates = ['FUNDS_LOCKED', 'RELEASE_ELIGIBLE'];
+    // Validate escrow state can accept settlement. DISPUTE_HOLD is allowed here
+    // only because the RPC further requires ADMIN/SUPER_ADMIN and a recorded
+    // financial dispute decision; it still does not release any funds.
+    const validStates = ['FUNDS_LOCKED', 'RELEASE_ELIGIBLE', 'PARTIAL_RELEASE', 'DISPUTE_HOLD'];
     if (!validStates.includes(escrow.state)) {
       return {
         success: false,
@@ -316,7 +350,7 @@ export class SettlementExecutionService {
     return {
       success: true,
       settlementId: String(result?.settlementId ?? ''),
-      message: 'Settlement request created and ready for execution',
+      message: 'Settlement request created and ready for approval and instruction',
     };
   }
 }

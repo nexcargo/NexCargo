@@ -3,19 +3,18 @@
 // ESS-001F §6 (Settlement Engine), §7 (Ledger Immutability)
 // Supports two operations via method/query param:
 //   POST → Create settlement request
-//   POST with ?execute=true → Execute existing settlement request
+//   POST with ?execute=true → Issue the settlement instruction for an approved request
 // Settlement amounts are derived from authoritative escrow records.
 // Platform fees calculated server-side. Ledger entries generated atomically.
+// I-7-FIN-01: ?execute=true issues an instruction only; external funds movement is
+// confirmed by the provider webhook, never inferred from this call.
 
 import { NextRequest, NextResponse } from 'next/server';
 import { ValidationError } from '@/shared/errors/app-errors';
 import { assertApiAuthorization } from '@/lib/supabase/api-auth';
 import { resolveCorrelationId, createCorrelationContext } from '@/shared/standards/correlation-id-propagation';
 import { wrapInContractFramework } from '@/modules/mod-001-marketplace/infrastructure/integrations/integration-wiring';
-import { createAdminClient } from '@/infrastructure/database/supabase';
 import { SettlementExecutionService } from '@/infrastructure/services/settlement-execution-service';
-import { InMemoryEventEmitter } from '@/shared/events/emitter';
-import { EventClassification, EventCriticality } from '@/shared/types/enums';
 
 /** Valid trigger events */
 const VALID_TRIGGER_EVENTS = ['PICKUP_CONFIRMED', 'BORDER_CROSSING', 'DELIVERY_CONFIRMED', 'POD_APPROVED'] as const;
@@ -179,7 +178,9 @@ async function handleExecution(request: NextRequest, correlationId: string): Pro
     throw new ValidationError('Invalid settlementId format');
   }
 
-  // Execute settlement via service
+  // I-7-FIN-01: this is a settlement INSTRUCTION, not execution. The service
+  // records a PENDING double-entry pair and leaves the escrow release-eligible.
+  // settlementCompleted is emitted only by the provider-confirmation webhook.
   const service = new SettlementExecutionService();
   const result = await service.execute({
     settlementId: settlementId as string,
@@ -192,28 +193,6 @@ async function handleExecution(request: NextRequest, correlationId: string): Pro
       wrapInContractFramework({ error: result.message, code: 'ERR_STL_400' }, correlationId),
       { status: 400, headers: { 'x-correlation-id': correlationId } },
     );
-  }
-
-  // C5 Increment 1 — Emit settlementCompleted canonical event (non-blocking)
-  try {
-    const { getEventBus } = await import('@/shared/events/handler-registry');
-    const emitter = InMemoryEventEmitter.createEvent({
-      eventType: 'settlementCompleted',
-      sourceModule: 'MOD-013',
-      aggregateId: settlementId as string,
-      aggregateType: 'SettlementRequest',
-      payload: {
-        shipper_id: result?.shipperId ?? '',
-        escrowId: body?.escrowId ?? '',
-      },
-      classification: EventClassification.FINANCIAL,
-      criticality: EventCriticality.CRITICAL,
-      correlationId,
-    });
-    await getEventBus().publish(emitter);
-  } catch (emissionErr: unknown) {
-    const message = emissionErr instanceof Error ? emissionErr.message : String(emissionErr);
-    console.error('[Settlements] Event emission failed (non-blocking):', message);
   }
 
   return NextResponse.json(

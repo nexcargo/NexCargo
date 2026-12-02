@@ -210,6 +210,15 @@ export function evaluateRBAC(role: string, resource: string, action: string): RB
     // MOD-015 §4.1:291 "Support must be role-aware (shipper, transporter, driver)": a participant files for
     // themselves; §6.x escalation is exercised by users holding canonical governance roles (MOD-015:143,521).
     support_tickets: ['SHIPPER', 'TRANSPORTER', 'MODERATOR', 'ADMIN', 'SUPER_ADMIN'],
+    // MOD-015 §5.2 / §7.3 + PROMPT 0 v1.3 §PERMISSION RULES: participants bring their own
+    // disputes; MODERATOR investigates, recommends and handles non-financial case work;
+    // only ADMIN/SUPER_ADMIN decide a financial outcome. Actions are split below so a single
+    // `update` grant cannot admit MODERATOR to the financial resolution path:
+    //   read    - participant (RLS-scoped) or governance oversight.
+    //   create  - dispute participation (global create excludes MODERATOR/DISPATCHER).
+    //   update  - operational handling (review, escalation, non-financial transitions).
+    //   resolve - financial outcome; reserved to ADMIN/SUPER_ADMIN by the `resolve` action.
+    disputes: ['SHIPPER', 'TRANSPORTER', 'MODERATOR', 'ADMIN', 'SUPER_ADMIN'],
     payment_initiate: ['SHIPPER', 'ADMIN', 'SUPER_ADMIN'],
     payment_read: ['SHIPPER', 'TRANSPORTER', 'ADMIN', 'SUPER_ADMIN'],
     reconciliation_read: ['SHIPPER', 'TRANSPORTER', 'ADMIN', 'SUPER_ADMIN'],
@@ -237,6 +246,10 @@ export function evaluateRBAC(role: string, resource: string, action: string): RB
     reconciliation_read: ['SHIPPER', 'TRANSPORTER', 'ADMIN', 'SUPER_ADMIN'],
     // R-1: settlement approval is its own action so it cannot inherit the broader `update` role set.
     approve: ['SUPER_ADMIN'],
+    // I-7.3.1: a dispute resolved to a financial outcome (release/refund/split) is a financial
+    // decision, never a moderation action. MODERATOR is deliberately absent here even though it
+    // holds `disputes` + `update`; MOD-005 §4.4 and PROMPT 0 v1.3 permit only ADMIN/SUPER_ADMIN.
+    resolve: ['ADMIN', 'SUPER_ADMIN'],
     payment_initiate_create: ['SHIPPER', 'ADMIN', 'SUPER_ADMIN'], // alias kept for clarity? no...
   };
   

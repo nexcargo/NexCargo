@@ -154,15 +154,22 @@ export class EscrowService {
 
   /**
    * Verify escrow exists and is in a valid state for payment initiation.
+   *
+   * The caller-scoped Supabase client is required so this read always runs under
+   * RLS: an unauthorised caller cannot probe another tenant's escrow state or
+   * amount. There is deliberately no admin-client fallback on this path.
    */
-  async verifyForPaymentInitiation(escrowId: string): Promise<{
+  async verifyForPaymentInitiation(
+    escrowId: string,
+    client: ReturnType<typeof createAdminClient>,
+  ): Promise<{
     exists: boolean;
     state: string;
     amount: number;
     currency: string;
     contractId: string;
   }> {
-    const supabase = createAdminClient();
+    const supabase = client;
     const { data, error } = await supabase
       .schema('financial_schema')
       .from('escrow_records')

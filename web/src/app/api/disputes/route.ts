@@ -3,6 +3,7 @@ import { ValidationError } from '@/shared/errors/app-errors';
 import { createCorrelationContext, resolveCorrelationId } from '@/shared/standards/correlation-id-propagation';
 import { wrapInContractFramework } from '@/modules/mod-001-marketplace/infrastructure/integrations/integration-wiring';
 import { assertApiAuthorization } from '@/lib/supabase/api-auth';
+import { createClient } from '@/lib/supabase/server';
 import { DisputeType } from '@/modules/mod-015-customer-support/domain/enums';
 
 /** Valid dispute types per MOD-015 §3.2, §4.2 */
@@ -75,7 +76,7 @@ export async function POST(request: NextRequest) {
       }
     }
 
-    const initiatorId = authCtx.userId || body.initiatorId;
+    const initiatorId = authCtx.userId;
     if (!initiatorId) {
       throw new ValidationError('Missing required field: initiatorId');
     }
@@ -87,13 +88,18 @@ export async function POST(request: NextRequest) {
     // Build evidence references JSON text array
     const evidenceRefs = body.evidenceReferences ?? [];
 
-    const client = (await import('@/infrastructure/database/supabase')).createAdminClient();
+    // I-7.3.1: caller-scoped client. INSERT/UPDATE now run under RLS, so the
+    // "User creates disputes" policy (auth.uid() = initiator_id) is actually enforced
+    // instead of being bypassed by the service-role client.
+    const client = await createClient();
 
     const result = await client
       .schema(LOGISTICS_SCHEMA)
       .from('dispute_cases')
       .insert({
         case_number: caseNumber,
+        // case_id is NOT NULL with no default; keep it aligned with the case number.
+        case_id: caseNumber,
         related_shipment_id: body.relatedShipmentId,
         related_contract_id: body.relatedContractId,
         related_escrow_id: body.relatedEscrowId,
@@ -179,7 +185,7 @@ export async function GET(request: NextRequest) {
     const limit = parseLimit(url.searchParams.get('limit'));
     const offset = Math.max(parseInt(url.searchParams.get('offset') || '0', 10), 0);
 
-    const client = (await import('@/infrastructure/database/supabase')).createAdminClient();
+    const client = await createClient();
 
     let query = client
       .schema(LOGISTICS_SCHEMA)

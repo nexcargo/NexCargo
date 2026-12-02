@@ -10,9 +10,16 @@ import { resolveCorrelationId, createCorrelationContext } from '@/shared/standar
 import { wrapInContractFramework } from '@/modules/mod-001-marketplace/infrastructure/integrations/integration-wiring';
 import { InMemoryEventEmitter } from '@/shared/events/emitter';
 import { EventClassification, EventCriticality } from '@/shared/types/enums';
+import {
+  buildSafeProviderPayload,
+  claimProviderWebhookEvent,
+  completeProviderWebhookEvent,
+  deriveProviderId,
+  ingestProviderWebhookEvent,
+} from '@/infrastructure/payments/provider-webhook-event-store';
 
-/** Predefined mock webhook secret — only for development/testing. Never production. */
-const MOCK_WEBHOOK_SECRET = process.env.WEBHOOK_SECRET || 'c4-mock-secret-do-not-use-in-production';
+/** Webhook HMAC secret. Must be configured; unsigned callbacks are rejected. */
+const WEBHOOK_SECRET = process.env.WEBHOOK_SECRET;
 const MAX_TIMESTAMP_SKEW_MS = 5 * 60 * 1000; // ±5 minutes
 
 // ============================================================
@@ -20,12 +27,12 @@ const MAX_TIMESTAMP_SKEW_MS = 5 * 60 * 1000; // ±5 minutes
 // ============================================================
 
 async function verifyHmacSignature(payload: string, expectedSignature: string): Promise<boolean> {
-  if (!expectedSignature) return true; // Allow unsigned in sandbox mode
-  if (!MOCK_WEBHOOK_SECRET) return false;
+  // Fail closed: no signature or no configured secret means the callback is untrusted.
+  if (!expectedSignature || !WEBHOOK_SECRET) return false;
 
   try {
     const encoder = new TextEncoder();
-    const keyData = encoder.encode(MOCK_WEBHOOK_SECRET);
+    const keyData = encoder.encode(WEBHOOK_SECRET);
     const payloadData = encoder.encode(payload);
 
     const cryptoKey = await crypto.subtle.importKey(
@@ -64,21 +71,132 @@ interface StoredEventId {
 
 const eventIdCache = new Map<string, StoredEventId>();
 
-function isDuplicateEvent(eventId: string): boolean {
-  return eventIdCache.has(eventId);
+function eventCacheKey(provider: string, eventId: string): string {
+  return `${provider.trim().toLowerCase()}:${eventId}`;
 }
 
-function storeProcessedEvent(eventId: string, ref: string, status: string): void {
-  eventIdCache.set(eventId, {
+function isDuplicateEvent(key: string): boolean {
+  return eventIdCache.has(key);
+}
+
+function storeProcessedEvent(key: string, ref: string, status: string): void {
+  eventIdCache.set(key, {
     referenceId: ref,
     status,
     processedAt: new Date().toISOString(),
   });
+  // Bound memory in long-lived processes.
+  if (eventIdCache.size > 10000) {
+    eventIdCache.clear();
+  }
 }
 
-// Cleanup old entries periodically
-if (eventIdCache.size > 10000) {
-  eventIdCache.clear();
+// ============================================================
+// Durable inbound event processing (I-7.2.1)
+// ============================================================
+// The in-memory cache above is only a fast path. The durable store is the
+// authority for duplicate suppression, retries and crash recovery.
+
+const WEBHOOK_STALL_TIMEOUT_SECONDS = 300;
+
+interface DurableGate {
+  eventId: string;
+  workerId: string;
+}
+
+type DurableGateResult =
+  | { proceed: DurableGate }
+  | { respond: { success: boolean; httpStatus: number; body: Record<string, unknown> } };
+
+function webhookWorkerId(): string {
+  // Per-request unguessable identity. Never derived from a client header, so a
+  // replayed request cannot reproduce a prior worker's claim token.
+  return `payment-webhook:${globalThis.crypto.randomUUID()}`.slice(0, 100);
+}
+
+async function enterDurableProcessing(params: {
+  provider: string;
+  providerEventId: string;
+  eventType: string;
+  providerReference: string;
+  payload: Record<string, unknown>;
+  correlationId: string;
+}): Promise<DurableGateResult> {
+  try {
+    const ingestion = await ingestProviderWebhookEvent({
+      provider: params.provider,
+      providerEventId: params.providerEventId,
+      eventType: params.eventType,
+      providerReference: params.providerReference || null,
+      payload: params.payload,
+      correlationId: params.correlationId,
+    });
+
+    if (ingestion.action === 'duplicate' && ingestion.status === 'PROCESSED') {
+      return {
+        respond: {
+          success: true,
+          httpStatus: 200,
+          body: {
+            eventProcessed: false,
+            reason: 'idempotent_replay',
+            message: 'Duplicate provider event already processed. No financial effect.',
+          },
+        },
+      };
+    }
+
+    const workerId = webhookWorkerId();
+    const claimed = await claimProviderWebhookEvent(
+      workerId,
+      ingestion.eventId,
+      WEBHOOK_STALL_TIMEOUT_SECONDS,
+    );
+
+    if (!claimed) {
+      // The event exists but is not currently claimable: another worker holds a
+      // live claim, or a retry is scheduled / attempts are exhausted. Do NOT
+      // acknowledge with 2xx — the provider must retry, otherwise a payment
+      // confirmation could be silently lost.
+      return {
+        respond: {
+          success: false,
+          httpStatus: 503,
+          body: {
+            eventProcessed: false,
+            reason: 'event_not_claimable',
+            message: 'Provider event is not yet eligible for processing. Retry shortly.',
+          },
+        },
+      };
+    }
+
+    return { proceed: { eventId: claimed.eventId, workerId } };
+  } catch {
+    // Fail closed: without durable bookkeeping we do not confirm the payment.
+    return {
+      respond: {
+        success: false,
+        httpStatus: 503,
+        body: { error: 'Webhook event store unavailable; callback was not applied' },
+      },
+    };
+  }
+}
+
+async function finishDurableProcessing(
+  gate: DurableGate,
+  outcome: 'PROCESSED' | 'FAILED',
+  lastError?: string,
+): Promise<void> {
+  try {
+    await completeProviderWebhookEvent(gate.eventId, gate.workerId, outcome, lastError ?? null);
+  } catch {
+    // The financial effect (if any) already committed. A stalled row is
+    // reclaimed by the durable store after the stall timeout, and confirmation
+    // is idempotent, so do not turn a committed confirmation into an error.
+    console.error('[Webhook] Failed to record durable event outcome:', outcome);
+  }
 }
 
 // ============================================================
@@ -93,14 +211,47 @@ async function processPaymentWebhook(parsed: Record<string, unknown>, correlatio
   const referenceId = String(parsed.referenceId ?? '');
   const paymentIntentId = String(parsed.paymentIntentId ?? parsed.referenceId ?? '');
   const status = String(parsed.status ?? '').toUpperCase();
-  const eventId = String(parsed.eventId ?? `${referenceId}-${status}`);
-  const timestamp = String(parsed.timestamp ?? new Date().toISOString());
+  const parsedEventId = parsed.eventId;
+  const rawEventId =
+    parsedEventId === undefined || parsedEventId === null ? '' : String(parsedEventId).trim();
+  const parsedTimestamp = parsed.timestamp;
   const amount = Number(parsed.amount ?? 0);
   const currency = String(parsed.currency ?? 'MZN');
+  const providerId = deriveProviderId(parsed);
   const providerReference = String(parsed.providerReferenceId ?? parsed.transactionId ?? '');
   const failureReason = String(parsed.failureReason ?? '');
+  // Provider-scoped cache identity: two providers may legitimately reuse an id.
+  const eventId = eventCacheKey(providerId, rawEventId);
 
-  // Step 1: Replay protection (idempotency)
+  // Step 2: Validate required fields. Provider identity, event identity and a
+  // parseable timestamp are mandatory so replay protection cannot be bypassed.
+  if (!paymentIntentId) {
+    return { success: false, httpStatus: 400, body: { error: 'Missing required field: paymentIntentId or referenceId' } };
+  }
+  if (rawEventId === '' || rawEventId.length > 255) {
+    return { success: false, httpStatus: 400, body: { error: 'Missing or invalid required field: eventId' } };
+  }
+
+  if (
+    parsedTimestamp === undefined ||
+    parsedTimestamp === null ||
+    String(parsedTimestamp).trim() === ''
+  ) {
+    return { success: false, httpStatus: 400, body: { error: 'Missing required field: timestamp' } };
+  }
+  const providedTime = new Date(String(parsedTimestamp)).getTime();
+  if (isNaN(providedTime)) {
+    return { success: false, httpStatus: 400, body: { error: 'Invalid timestamp' } };
+  }
+  // Reject only timestamps too far in the future. Past timestamps are allowed:
+  // the durable (provider, event_id) uniqueness and idempotent confirmation are
+  // the replay authority, and providers may retry the same signed body after
+  // the skew window.
+  if (providedTime - Date.now() > MAX_TIMESTAMP_SKEW_MS) {
+    return { success: false, httpStatus: 400, body: { error: 'Timestamp outside acceptable window' } };
+  }
+
+  // Step 1: Replay protection (in-memory fast path, scoped per provider).
   if (isDuplicateEvent(eventId)) {
     return {
       success: true,
@@ -113,21 +264,49 @@ async function processPaymentWebhook(parsed: Record<string, unknown>, correlatio
     };
   }
 
-  // Step 2: Validate required fields
-  if (!paymentIntentId) {
-    return { success: false, httpStatus: 400, body: { error: 'Missing required field: paymentIntentId or referenceId' } };
+  const isSuccessStatus =
+    status === 'COMPLETED' || status === 'CONFIRMED' || status === 'SUCCESS';
+  const isFailureStatus =
+    status === 'FAILED' || status === 'CANCELLED' || status === 'REJECTED';
+
+  // Acknowledged but non-final statuses do not touch the durable store or DB.
+  if (!isSuccessStatus && !isFailureStatus) {
+    if (status === 'PENDING') {
+      return {
+        success: true,
+        httpStatus: 200,
+        body: {
+          eventProcessed: true,
+          eventType: 'payment_pending',
+          paymentIntentId,
+          message: 'Payment pending acknowledgment.',
+        },
+      };
+    }
+    return {
+      success: false,
+      httpStatus: 400,
+      body: { error: `Unsupported callback status: ${status}` },
+    };
   }
 
-  // Validate timestamp skew
-  const providedTime = new Date(timestamp).getTime();
-  if (!isNaN(providedTime) && Math.abs(Date.now() - providedTime) > MAX_TIMESTAMP_SKEW_MS) {
-    return { success: false, httpStatus: 400, body: { error: 'Timestamp outside acceptable window' } };
-  }
+  // Step 2b: durable registration + atomic claim before any confirmation.
+  // Unverified callbacks never reach this point (signature checked upstream),
+  // and a failed store leaves the payment unconfirmed (fail closed).
+  const durable = await enterDurableProcessing({
+    provider: providerId,
+    providerEventId: rawEventId,
+    eventType: String(parsed.eventType ?? status).slice(0, 100),
+    providerReference,
+    payload: buildSafeProviderPayload(parsed),
+    correlationId,
+  });
+
+  if ('respond' in durable) return durable.respond;
+  const durableGate = durable.proceed;
 
   // Step 3: Process based on status
-  if (status === 'COMPLETED' || status === 'CONFIRMED' || status === 'SUCCESS') {
-    storeProcessedEvent(eventId, referenceId, 'COMPLETED');
-
+  if (isSuccessStatus) {
     // Call SECDEF function to update payment intent and advance escrow
     // This is done via a direct fetch to the Supabase REST API since we're in an edge route
     // The SECDEF function handles all validation, state transitions, and ledger entry creation
@@ -145,6 +324,7 @@ async function processPaymentWebhook(parsed: Record<string, unknown>, correlatio
             'Authorization': `Bearer ${serviceRoleKey}`,
             'Prefer': 'return=representation',
           },
+          signal: AbortSignal.timeout(10_000),
           body: JSON.stringify({
             p_payment_intent_id: paymentIntentId,
             p_provider_reference: providerReference,
@@ -166,6 +346,19 @@ async function processPaymentWebhook(parsed: Record<string, unknown>, correlatio
       // SECDEF call failed — log but do NOT emit success events
       console.error('[Webhook] SECDEF confirm_payment_via_webhook failed:', _err);
     }
+
+    // Do not acknowledge success unless the authoritative SECDEF write committed.
+    if (!secdefSuccess) {
+      await finishDurableProcessing(durableGate, 'FAILED', 'payment_confirmation_failed');
+      return {
+        success: false,
+        httpStatus: 502,
+        body: { error: 'Payment confirmation failed; provider callback was not applied' },
+      };
+    }
+
+    await finishDurableProcessing(durableGate, 'PROCESSED');
+    storeProcessedEvent(eventId, referenceId, 'COMPLETED');
 
     // C5 Increment 1 — Emit escrowLockConfirmed + paymentConfirmed canonical events ONLY if SECDEF succeeded
     if (secdefSuccess) {
@@ -222,9 +415,7 @@ async function processPaymentWebhook(parsed: Record<string, unknown>, correlatio
   }
 
   // FAILED/CANCELLED/REJECTED status
-  if (status === 'FAILED' || status === 'CANCELLED' || status === 'REJECTED') {
-    storeProcessedEvent(eventId, referenceId, 'FAILED');
-
+  if (isFailureStatus) {
     let secdefSuccess = false;
     try {
       const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
@@ -239,6 +430,7 @@ async function processPaymentWebhook(parsed: Record<string, unknown>, correlatio
             'Authorization': `Bearer ${serviceRoleKey}`,
             'Prefer': 'return=representation',
           },
+          signal: AbortSignal.timeout(10_000),
           body: JSON.stringify({
             p_payment_intent_id: paymentIntentId,
             p_provider_reference: providerReference,
@@ -258,6 +450,19 @@ async function processPaymentWebhook(parsed: Record<string, unknown>, correlatio
     } catch (_err) {
       console.error('[Webhook] SECDEF confirm_payment_via_webhook (failure) failed:', _err);
     }
+
+    // Do not acknowledge success unless the authoritative SECDEF write committed.
+    if (!secdefSuccess) {
+      await finishDurableProcessing(durableGate, 'FAILED', 'payment_failure_callback_failed');
+      return {
+        success: false,
+        httpStatus: 502,
+        body: { error: 'Payment failure callback could not be applied' },
+      };
+    }
+
+    await finishDurableProcessing(durableGate, 'PROCESSED');
+    storeProcessedEvent(eventId, referenceId, 'FAILED');
 
     // C5 Increment 1 — Emit paymentFailed canonical event ONLY if SECDEF successfully processed the failure outcome
     if (secdefSuccess) {
@@ -296,20 +501,7 @@ async function processPaymentWebhook(parsed: Record<string, unknown>, correlatio
     };
   }
 
-  // PENDING status — acknowledge but don't finalize
-  if (status === 'PENDING') {
-    return {
-      success: true,
-      httpStatus: 200,
-      body: {
-        eventProcessed: true,
-        eventType: 'payment_pending',
-        paymentIntentId,
-        message: 'Payment pending acknowledgment.',
-      },
-    };
-  }
-
+  // Defensive fallback; every status is handled above.
   return {
     success: false,
     httpStatus: 400,

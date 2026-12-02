@@ -74,10 +74,11 @@ describe('I-6.1 F-11 — settlement webhook cannot execute money', () => {
     expect(webhookRoute).toContain('isTimestampFresh');
   });
 
-  it('never PATCHes a settlement to EXECUTED', () => {
-    expect(webhookRoute).not.toMatch(/body:\s*JSON\.stringify\(\{\s*approval_status:\s*'EXECUTED'/);
+  it('never PATCHes a settlement state directly; confirmation goes through the authoritative RPC', () => {
+    expect(webhookRoute).not.toMatch(/body:\s*JSON\.stringify\(\{\s*approval_status:/);
     expect(webhookRoute).not.toMatch(/approval_status:\s*'EXECUTED'\s*\}\)/);
-    expect(webhookRoute).toContain("settlement.approval_status !== 'EXECUTED'");
+    expect(webhookRoute).toContain('confirm_settlement_via_webhook');
+    expect(webhookRoute).toContain('ingestProviderWebhookEvent');
   });
 });
 

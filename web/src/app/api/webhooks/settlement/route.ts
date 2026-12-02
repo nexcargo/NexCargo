@@ -1,25 +1,36 @@
-// NexCargo C4 — POST /api/webhooks/settlement (Settlement Confirmation Webhook)
-// Authoritative: ESS-001D §13 (Financial Event Rule), MOD-013 §5.5 (Financial Flow State Machine)
-// Processes provider/bank settlement confirmations.
+// NexCargo C4 / I-7-FIN-01 — POST /api/webhooks/settlement
+// Authoritative: ESS-001D §13 (Financial Event Rule), MOD-013 §5.5 (Financial Flow
+// State Machine), MOD-005 §4.3/§7.4, PROMPT 0 v1.3 (provider is the sole external
+// financial execution authority).
 //
-// F-11 (I-6.1): this endpoint is an OUT-OF-BAND CONFIRMATION channel, not an
-// execution channel. It must not move money and must never set
-// approval_status=EXECUTED directly: execution (contract gate, ledger entries,
-// escrow advance) is owned exclusively by public.execute_settlement() via the
-// authorized settlement endpoint. The webhook only:
-//   * verifies a mandatory HMAC signature and timestamp freshness (fail closed),
-//   * records idempotency,
-//   * acknowledges a settlement that the authorized path already EXECUTED, or
-//     reports 409 when the provider claims completion for a settlement that has
-//     not been executed through the authoritative path,
-//   * records a provider FAILURE only when the settlement is not already EXECUTED.
+// This endpoint is the AUTHORITATIVE EXTERNAL CONFIRMATION channel for settlements.
+// NexCargo only issues settlement instructions; the bank/provider executes them and
+// reports back here. The handler:
+//   * verifies a mandatory HMAC signature and a fresh timestamp (fail closed),
+//   * validates settlement identity, provider reference and callback status,
+//   * records the event in the durable provider event store (idempotency/retry),
+//   * calls public.confirm_settlement_via_webhook(), the only path that may set
+//     approval_status=EXECUTED, release the escrow and align ledger movements,
+//   * acknowledges only after that authoritative write commits.
+//
+// It never writes approval_status or escrow state directly through PostgREST.
 
 import { NextRequest, NextResponse } from 'next/server';
 import { resolveCorrelationId, createCorrelationContext } from '@/shared/standards/correlation-id-propagation';
 import { wrapInContractFramework } from '@/modules/mod-001-marketplace/infrastructure/integrations/integration-wiring';
+import { InMemoryEventEmitter } from '@/shared/events/emitter';
+import { EventClassification, EventCriticality } from '@/shared/types/enums';
+import {
+  buildSafeProviderPayload,
+  claimProviderWebhookEvent,
+  completeProviderWebhookEvent,
+  deriveProviderId,
+  ingestProviderWebhookEvent,
+} from '@/infrastructure/payments/provider-webhook-event-store';
 
 const WEBHOOK_SECRET = process.env.WEBHOOK_SECRET;
 const MAX_TIMESTAMP_SKEW_MS = 5 * 60 * 1000;
+const WEBHOOK_STALL_TIMEOUT_SECONDS = 300;
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /**
@@ -58,7 +69,8 @@ function isTimestampFresh(rawTimestamp: string): boolean {
   return Math.abs(Date.now() - timestamp) <= MAX_TIMESTAMP_SKEW_MS;
 }
 
-// In-memory deduplication cache
+// In-memory deduplication cache: fast path only. The durable event store below is
+// the authority for duplicate suppression, retries and crash recovery.
 interface StoredSettlementEvent {
   settlementId: string;
   status: string;
@@ -67,6 +79,10 @@ interface StoredSettlementEvent {
 
 const settlementEventCache = new Map<string, StoredSettlementEvent>();
 const MAX_CACHE_ENTRIES = 10000;
+
+function settlementCacheKey(provider: string, eventId: string): string {
+  return `${provider.trim().toLowerCase()}:${eventId}`;
+}
 
 function isDuplicateSettlementEvent(eventId: string): boolean {
   return settlementEventCache.has(eventId);
@@ -79,48 +95,312 @@ function storeProcessedSettlement(eventId: string, settlementId: string, status:
   settlementEventCache.set(eventId, { settlementId, status, processedAt: new Date().toISOString() });
 }
 
-interface ServiceRoleRestResult {
-  ok: boolean;
-  status: number;
-  rows: Array<Record<string, unknown>>;
+interface DurableGate {
+  eventId: string;
+  workerId: string;
 }
 
-/**
- * Minimal service-role REST helper. Used only to READ settlement state and to
- * record a provider-declared failure; never to execute a settlement.
- */
-async function serviceRoleRest(
-  path: string,
-  init?: { method: string; body?: Record<string, unknown>; prefer?: string },
-): Promise<ServiceRoleRestResult | null> {
+type DurableGateResult =
+  | { proceed: DurableGate }
+  | { respond: { success: boolean; httpStatus: number; body: Record<string, unknown> } };
+
+function webhookWorkerId(): string {
+  return `settlement-webhook:${globalThis.crypto.randomUUID()}`.slice(0, 100);
+}
+
+async function enterDurableProcessing(params: {
+  provider: string;
+  providerEventId: string;
+  eventType: string;
+  providerReference: string;
+  payload: Record<string, unknown>;
+  correlationId: string;
+}): Promise<DurableGateResult> {
+  try {
+    const ingestion = await ingestProviderWebhookEvent({
+      provider: params.provider,
+      providerEventId: params.providerEventId,
+      eventType: params.eventType,
+      providerReference: params.providerReference || null,
+      payload: params.payload,
+      correlationId: params.correlationId,
+    });
+
+    if (ingestion.action === 'duplicate' && ingestion.status === 'PROCESSED') {
+      return {
+        respond: {
+          success: true,
+          httpStatus: 200,
+          body: {
+            eventProcessed: false,
+            reason: 'idempotent_replay',
+            message: 'Duplicate settlement event already processed. No financial effect.',
+          },
+        },
+      };
+    }
+
+    const workerId = webhookWorkerId();
+    const claimed = await claimProviderWebhookEvent(
+      workerId,
+      ingestion.eventId,
+      WEBHOOK_STALL_TIMEOUT_SECONDS,
+    );
+
+    if (!claimed) {
+      return {
+        respond: {
+          success: false,
+          httpStatus: 503,
+          body: {
+            eventProcessed: false,
+            reason: 'event_not_claimable',
+            message: 'Settlement event is not yet eligible for processing. Retry shortly.',
+          },
+        },
+      };
+    }
+
+    return { proceed: { eventId: claimed.eventId, workerId } };
+  } catch {
+    return {
+      respond: {
+        success: false,
+        httpStatus: 503,
+        body: { error: 'Webhook event store unavailable; callback was not applied' },
+      },
+    };
+  }
+}
+
+async function finishDurableProcessing(
+  gate: DurableGate,
+  outcome: 'PROCESSED' | 'FAILED',
+  lastError?: string,
+): Promise<void> {
+  try {
+    await completeProviderWebhookEvent(gate.eventId, gate.workerId, outcome, lastError ?? null);
+  } catch {
+    // The financial effect (if any) already committed. Confirmation is idempotent,
+    // so do not turn a committed confirmation into an error.
+    console.error('[SettlementWebhook] Failed to record durable event outcome:', outcome);
+  }
+}
+
+interface ConfirmationResult {
+  success: boolean;
+  httpStatus: number;
+  body: Record<string, unknown>;
+}
+
+/** Calls the only RPC permitted to complete a settlement. */
+async function confirmSettlement(params: {
+  settlementId: string;
+  providerReference: string;
+  status: string;
+  amount: number | null;
+  currency: string | null;
+  recipientId: string | null;
+  correlationId: string;
+}): Promise<{ ok: boolean; status: number; body: Record<string, unknown> }> {
   const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
   const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
-  if (!supabaseUrl || !serviceRoleKey) return null;
-
-  const headers: Record<string, string> = {
-    'Content-Type': 'application/json',
-    'apikey': serviceRoleKey,
-    'Authorization': `Bearer ${serviceRoleKey}`,
-    'Content-Profile': 'financial_schema',
-  };
-  if (init?.prefer) headers['Prefer'] = init.prefer;
-
-  const response = await fetch(`${supabaseUrl}/rest/v1/${path}`, {
-    method: init?.method ?? 'GET',
-    headers,
-    body: init?.body ? JSON.stringify(init.body) : undefined,
-  });
-
-  let rows: Array<Record<string, unknown>> = [];
-  try {
-    const parsed = await response.json();
-    if (Array.isArray(parsed)) rows = parsed as Array<Record<string, unknown>>;
-    else if (parsed && typeof parsed === 'object') rows = [parsed as Record<string, unknown>];
-  } catch {
-    rows = [];
+  if (!supabaseUrl || !serviceRoleKey) {
+    return { ok: false, status: 503, body: { error: 'Settlement confirmation unavailable: service role not configured' } };
   }
 
-  return { ok: response.ok, status: response.status, rows };
+  try {
+    const response = await fetch(`${supabaseUrl}/rest/v1/rpc/confirm_settlement_via_webhook`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'apikey': serviceRoleKey,
+        'Authorization': `Bearer ${serviceRoleKey}`,
+        'Prefer': 'return=representation',
+      },
+      signal: AbortSignal.timeout(10_000),
+      body: JSON.stringify({
+        p_settlement_id: params.settlementId,
+        p_provider_reference: params.providerReference,
+        p_callback_status: params.status,
+        p_confirmed_amount: params.amount,
+        p_confirmed_currency: params.currency,
+        p_recipient_id: params.recipientId,
+        p_correlation_id: UUID_PATTERN.test(params.correlationId) ? params.correlationId : null,
+      }),
+    });
+
+    let parsedBody: Record<string, unknown> = {};
+    try {
+      const parsed = await response.json();
+      if (Array.isArray(parsed)) parsedBody = (parsed[0] ?? {}) as Record<string, unknown>;
+      else if (parsed && typeof parsed === 'object') parsedBody = parsed as Record<string, unknown>;
+    } catch {
+      parsedBody = {};
+    }
+
+    if (!response.ok) {
+      return { ok: false, status: response.status, body: parsedBody };
+    }
+    return { ok: true, status: response.status, body: parsedBody };
+  } catch {
+    return { ok: false, status: 502, body: { error: 'Settlement confirmation call failed' } };
+  }
+}
+
+async function processSettlementWebhook(
+  parsed: Record<string, unknown>,
+  correlationId: string,
+): Promise<ConfirmationResult> {
+  const settlementId = String(parsed.settlementId ?? '');
+  const rawEventId = String(parsed.eventId ?? '').trim();
+  const status = String(parsed.status ?? '').toUpperCase();
+  const providerId = deriveProviderId(parsed);
+  const providerReference = String(
+    parsed.providerReferenceId ?? parsed.bankReference ?? parsed.transactionId ?? '',
+  ).trim();
+  const amountRaw = parsed.amount;
+  const amount = amountRaw === undefined || amountRaw === null || amountRaw === ''
+    ? null
+    : Number(amountRaw);
+  const currency = parsed.currency === undefined || parsed.currency === null
+    ? null
+    : String(parsed.currency).trim();
+  const recipientId = parsed.recipientId === undefined || parsed.recipientId === null
+    ? null
+    : String(parsed.recipientId).trim();
+  const failureReason = String(parsed.failureReason ?? '');
+  const eventId = settlementCacheKey(providerId, rawEventId);
+
+  if (!settlementId || !UUID_PATTERN.test(settlementId)) {
+    return { success: false, httpStatus: 400, body: { error: 'Missing or invalid settlementId' } };
+  }
+  if (!rawEventId || rawEventId.length > 255) {
+    return { success: false, httpStatus: 400, body: { error: 'Missing or invalid eventId' } };
+  }
+  if (!providerReference || providerReference.length > 255) {
+    return { success: false, httpStatus: 400, body: { error: 'Missing or invalid provider reference' } };
+  }
+  if (amount !== null && !Number.isFinite(amount)) {
+    return { success: false, httpStatus: 400, body: { error: 'Invalid amount' } };
+  }
+
+  const isSuccessStatus = ['COMPLETED', 'CONFIRMED', 'SUCCESS', 'EXECUTED'].includes(status);
+  const isFailureStatus = ['FAILED', 'CANCELLED', 'REJECTED'].includes(status);
+
+  if (!isSuccessStatus && !isFailureStatus) {
+    return { success: false, httpStatus: 400, body: { error: `Unsupported status: ${status}` } };
+  }
+
+  // Fast-path replay suppression (provider-scoped).
+  if (isDuplicateSettlementEvent(eventId)) {
+    return {
+      success: true,
+      httpStatus: 200,
+      body: {
+        eventProcessed: false,
+        reason: 'idempotent_replay',
+        message: 'Duplicate settlement webhook ignored. No financial effect.',
+      },
+    };
+  }
+
+  if (isSuccessStatus && (!amount || !currency || !recipientId || !UUID_PATTERN.test(recipientId))) {
+    // Confirmation evidence must be complete before it can be authoritative.
+    return {
+      success: false,
+      httpStatus: 400,
+      body: { error: 'Settlement confirmation requires amount, currency and a valid recipientId' },
+    };
+  }
+
+  const durable = await enterDurableProcessing({
+    provider: providerId,
+    providerEventId: rawEventId,
+    eventType: String(parsed.eventType ?? `settlement_${status.toLowerCase()}`).slice(0, 100),
+    providerReference,
+    payload: buildSafeProviderPayload(parsed),
+    correlationId,
+  });
+  if ('respond' in durable) return durable.respond;
+  const durableGate = durable.proceed;
+
+  const applied = await confirmSettlement({
+    settlementId,
+    providerReference,
+    status,
+    amount,
+    currency,
+    recipientId,
+    correlationId,
+  });
+
+  if (!applied.ok) {
+    const message = String(applied.body.message ?? applied.body.error ?? 'settlement_confirmation_failed');
+    await finishDurableProcessing(durableGate, 'FAILED', message);
+    // Permanent evidence/state conflicts should not be retried indefinitely.
+    const permanent =
+      /MISMATCH|NOT_INSTRUCTED|NOT_FOUND|INVALID_CALLBACK_STATUS|NOT_AWAITING_RELEASE|NOT_COMPLETED/.test(message);
+    return {
+      success: false,
+      httpStatus: permanent ? 409 : 502,
+      body: { error: message },
+    };
+  }
+
+  await finishDurableProcessing(durableGate, 'PROCESSED');
+  storeProcessedSettlement(eventId, settlementId, status);
+
+  const action = String(applied.body.action ?? '');
+  const fundsMoved = applied.body.funds_moved === true;
+  const failed = action === 'settlement_confirmation_failed';
+
+  if (fundsMoved) {
+    // settlementCompleted is emitted only after authoritative provider confirmation.
+    try {
+      const { getEventBus } = await import('@/shared/events/handler-registry');
+      const emitter = InMemoryEventEmitter.createEvent({
+        eventType: 'settlementCompleted',
+        sourceModule: 'MOD-013',
+        aggregateId: settlementId,
+        aggregateType: 'SettlementRequest',
+        payload: {
+          shipper_id: String(applied.body.shipper_id ?? ''),
+          escrowId: String(applied.body.escrow_id ?? ''),
+        },
+        classification: EventClassification.FINANCIAL,
+        criticality: EventCriticality.CRITICAL,
+        correlationId,
+      });
+      await getEventBus().publish(emitter);
+    } catch (emissionErr: unknown) {
+      const message = emissionErr instanceof Error ? emissionErr.message : String(emissionErr);
+      console.error('[SettlementWebhook] Event emission failed (non-blocking):', message);
+    }
+  }
+
+  return {
+    success: true,
+    httpStatus: 200,
+    body: {
+      eventProcessed: true,
+      eventType: failed ? 'settlement_failure' : 'settlement_confirmation',
+      settlementId,
+      action,
+      providerReference,
+      approvalStatus: fundsMoved ? 'EXECUTED' : undefined,
+      escrowStateAfter: applied.body.escrow_state_after,
+      fundsMoved,
+      externalExecution: applied.body.external_execution,
+      failureReason: failed ? failureReason || 'Provider reported failure' : undefined,
+      message: String(
+        applied.body.message ??
+          (failed
+            ? 'Settlement failure recorded (no financial effect).'
+            : 'Settlement externally confirmed.'),
+      ),
+    },
+  };
 }
 
 export async function POST(request: NextRequest) {
@@ -140,7 +420,7 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    // Signature is mandatory. No header, no configured secret -> reject.
+    // Signature is mandatory. No header or no configured secret -> reject.
     const signatureHeader = request.headers.get('x-webhook-signature') ?? '';
     const isValidSig = await verifyHmacSignature(rawBody, signatureHeader);
     if (!isValidSig) {
@@ -158,148 +438,11 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const settlementId = String(parsed.settlementId ?? '');
-    const eventId = String(parsed.eventId ?? '');
-    const status = String(parsed.status ?? '').toUpperCase();
-
-    if (!settlementId || !UUID_PATTERN.test(settlementId)) {
-      return NextResponse.json(
-        wrapInContractFramework({ error: 'Missing or invalid settlementId', code: 'ERR_WEB_400' }, correlationId),
-        { status: 400, headers: { 'x-correlation-id': correlationId } },
-      );
-    }
-
-    if (!eventId) {
-      return NextResponse.json(
-        wrapInContractFramework({ error: 'Missing eventId', code: 'ERR_WEB_400' }, correlationId),
-        { status: 400, headers: { 'x-correlation-id': correlationId } },
-      );
-    }
-
-    // Replay check
-    if (isDuplicateSettlementEvent(eventId)) {
-      return NextResponse.json(
-        wrapInContractFramework({
-          processed: false,
-          reason: 'idempotent_replay',
-          message: 'Duplicate settlement webhook ignored.',
-        }, correlationId),
-        { status: 200, headers: { 'x-correlation-id': correlationId } },
-      );
-    }
-
-    if (status === 'COMPLETED' || status === 'EXECUTED') {
-      // Confirm, never execute. The settlement must already have been EXECUTED by
-      // public.execute_settlement() through the authorized route (contract gate +
-      // ledger + escrow). A webhook cannot substitute for that execution.
-      const current = await serviceRoleRest(
-        `settlement_requests?id=eq.${encodeURIComponent(settlementId)}&select=id,approval_status`,
-      );
-
-      if (!current) {
-        return NextResponse.json(
-          wrapInContractFramework({ error: 'Settlement confirmation unavailable: service role not configured', code: 'ERR_WEB_503' }, correlationId),
-          { status: 503, headers: { 'x-correlation-id': correlationId } },
-        );
-      }
-
-      if (!current.ok) {
-        return NextResponse.json(
-          wrapInContractFramework({ error: 'Unable to read settlement state', code: 'ERR_WEB_502' }, correlationId),
-          { status: 502, headers: { 'x-correlation-id': correlationId } },
-        );
-      }
-
-      const settlement = current.rows[0];
-      if (!settlement) {
-        return NextResponse.json(
-          wrapInContractFramework({ error: `Settlement ${settlementId} not found`, code: 'ERR_WEB_404' }, correlationId),
-          { status: 404, headers: { 'x-correlation-id': correlationId } },
-        );
-      }
-
-      if (settlement.approval_status !== 'EXECUTED') {
-        return NextResponse.json(
-          wrapInContractFramework({
-            error: 'Settlement is not EXECUTED through the authoritative execution path; webhook cannot execute it',
-            code: 'ERR_WEB_409',
-            approvalStatus: settlement.approval_status,
-          }, correlationId),
-          { status: 409, headers: { 'x-correlation-id': correlationId } },
-        );
-      }
-
-      storeProcessedSettlement(eventId, settlementId, 'EXECUTED');
-
-      return NextResponse.json(
-        wrapInContractFramework({
-          processed: true,
-          eventType: 'settlement_confirmation',
-          settlementId,
-          approvalStatus: 'EXECUTED',
-          message: 'Settlement confirmation acknowledged for an already-executed settlement.',
-        }, correlationId),
-        { status: 200, headers: { 'x-correlation-id': correlationId } },
-      );
-    }
-
-    if (status === 'FAILED') {
-      // A provider failure is not a financial execution. It is recorded only when
-      // the settlement is not already EXECUTED (guard is enforced in the filter).
-      const updated = await serviceRoleRest(
-        `settlement_requests?id=eq.${encodeURIComponent(settlementId)}&approval_status=neq.EXECUTED`,
-        {
-          method: 'PATCH',
-          prefer: 'return=representation',
-          body: {
-            approval_status: 'FAILED',
-            failure_reason: String(parsed.failureReason ?? 'Provider reported failure'),
-          },
-        },
-      );
-
-      if (!updated) {
-        return NextResponse.json(
-          wrapInContractFramework({ error: 'Settlement failure recording unavailable: service role not configured', code: 'ERR_WEB_503' }, correlationId),
-          { status: 503, headers: { 'x-correlation-id': correlationId } },
-        );
-      }
-
-      if (!updated.ok) {
-        console.error('[SettlementWebhook] Failed to record settlement failure:', updated.status);
-        return NextResponse.json(
-          wrapInContractFramework({ error: 'Unable to record settlement failure', code: 'ERR_WEB_502' }, correlationId),
-          { status: 502, headers: { 'x-correlation-id': correlationId } },
-        );
-      }
-
-      if (updated.rows.length === 0) {
-        return NextResponse.json(
-          wrapInContractFramework({
-            error: 'Settlement is already EXECUTED; a provider failure cannot be recorded against it',
-            code: 'ERR_WEB_409',
-          }, correlationId),
-          { status: 409, headers: { 'x-correlation-id': correlationId } },
-        );
-      }
-
-      storeProcessedSettlement(eventId, settlementId, 'FAILED');
-
-      return NextResponse.json(
-        wrapInContractFramework({
-          processed: true,
-          eventType: 'settlement_failure',
-          settlementId,
-          failureReason: String(parsed.failureReason ?? 'Provider reported failure'),
-          message: 'Settlement failure recorded (no financial effect).',
-        }, correlationId),
-        { status: 200, headers: { 'x-correlation-id': correlationId } },
-      );
-    }
+    const result = await processSettlementWebhook(parsed, correlationId);
 
     return NextResponse.json(
-      wrapInContractFramework({ error: `Unsupported status: ${status}`, code: 'ERR_WEB_400' }, correlationId),
-      { status: 400, headers: { 'x-correlation-id': correlationId } },
+      wrapInContractFramework(result.body, correlationId),
+      { status: result.httpStatus, headers: { 'x-correlation-id': correlationId } },
     );
   } catch (error) {
     console.error('[SettlementWebhook] Error:', error);

@@ -3,6 +3,7 @@ import { ValidationError } from '@/shared/errors/app-errors';
 import { createCorrelationContext, resolveCorrelationId } from '@/shared/standards/correlation-id-propagation';
 import { wrapInContractFramework } from '@/modules/mod-001-marketplace/infrastructure/integrations/integration-wiring';
 import { assertApiAuthorization } from '@/lib/supabase/api-auth';
+import { createClient } from '@/lib/supabase/server';
 
 /** Logistics schema name */
 const LOGISTICS_SCHEMA = 'logistics_schema';
@@ -28,7 +29,10 @@ export async function GET(
       throw new ValidationError('Missing or invalid dispute id parameter.');
     }
 
-    const client = (await import('@/infrastructure/database/supabase')).createAdminClient();
+    // I-7.3.1: caller-scoped client so the dispute_cases RLS policies (participant
+    // shipment chain / initiator / governance roles) decide visibility instead of
+    // the service-role client returning every case.
+    const client = await createClient();
 
     const result = await client
       .schema(LOGISTICS_SCHEMA)
