@@ -27,47 +27,11 @@ import {
   deriveProviderId,
   ingestProviderWebhookEvent,
 } from '@/infrastructure/payments/provider-webhook-event-store';
+import { verifyWebhookRequest } from '@/infrastructure/payments/webhook-verification';
 
-const WEBHOOK_SECRET = process.env.WEBHOOK_SECRET;
 const MAX_TIMESTAMP_SKEW_MS = 5 * 60 * 1000;
 const WEBHOOK_STALL_TIMEOUT_SECONDS = 300;
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
-/**
- * Fail-closed HMAC verification. An unsigned request, a missing server secret,
- * a malformed signature, or a signature mismatch all reject.
- */
-async function verifyHmacSignature(payload: string, expectedSignature: string): Promise<boolean> {
-  if (!expectedSignature || !WEBHOOK_SECRET) return false;
-
-  try {
-    const encoder = new TextEncoder();
-    const keyData = encoder.encode(WEBHOOK_SECRET);
-    const payloadData = encoder.encode(payload);
-    const cryptoKey = await crypto.subtle.importKey(
-      'raw', keyData, { name: 'HMAC', hash: 'SHA-256' }, false, ['sign'],
-    );
-    const sigBuffer = await crypto.subtle.sign('HMAC', cryptoKey, payloadData);
-    const actualSignature = Array.from(new Uint8Array(sigBuffer))
-      .map((b) => b.toString(16).padStart(2, '0')).join('');
-    if (actualSignature.length !== expectedSignature.length) return false;
-    let result = 0;
-    for (let i = 0; i < actualSignature.length; i++) {
-      result |= actualSignature.charCodeAt(i) ^ expectedSignature.charCodeAt(i);
-    }
-    return result === 0;
-  } catch {
-    return false;
-  }
-}
-
-/** Reject replayed/stale provider callbacks outside the allowed clock skew. */
-function isTimestampFresh(rawTimestamp: string): boolean {
-  if (!rawTimestamp) return false;
-  const timestamp = Number(rawTimestamp);
-  if (!Number.isFinite(timestamp)) return false;
-  return Math.abs(Date.now() - timestamp) <= MAX_TIMESTAMP_SKEW_MS;
-}
 
 // In-memory deduplication cache: fast path only. The durable event store below is
 // the authority for duplicate suppression, retries and crash recovery.
@@ -420,20 +384,21 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    // Signature is mandatory. No header or no configured secret -> reject.
-    const signatureHeader = request.headers.get('x-webhook-signature') ?? '';
-    const isValidSig = await verifyHmacSignature(rawBody, signatureHeader);
-    if (!isValidSig) {
+    // Signature and timestamp are mandatory. No header or no configured secret -> reject.
+    const verification = await verifyWebhookRequest({
+      rawBody,
+      headers: request.headers,
+      payload: parsed,
+      requireHeaderTimestamp: true,
+      maxSkewMs: MAX_TIMESTAMP_SKEW_MS,
+      maxAgeMs: MAX_TIMESTAMP_SKEW_MS,
+    });
+    if (!verification.ok) {
       return NextResponse.json(
-        wrapInContractFramework({ error: 'Webhook signature verification failed', code: 'ERR_WEB_401' }, correlationId),
-        { status: 401, headers: { 'x-correlation-id': correlationId } },
-      );
-    }
-
-    const timestampHeader = request.headers.get('x-webhook-timestamp') ?? '';
-    if (!isTimestampFresh(timestampHeader)) {
-      return NextResponse.json(
-        wrapInContractFramework({ error: 'Webhook timestamp missing or outside allowed skew', code: 'ERR_WEB_401' }, correlationId),
+        wrapInContractFramework(
+          { error: `Webhook verification failed: ${verification.reason}`, code: 'ERR_WEB_401' },
+          correlationId,
+        ),
         { status: 401, headers: { 'x-correlation-id': correlationId } },
       );
     }

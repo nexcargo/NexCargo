@@ -26,12 +26,27 @@ export type ProviderMode = 'sandbox' | 'live';
 
 /** Credential variable names per provider. Values are never exposed. */
 const CREDENTIAL_ENV_KEYS: Record<ProviderId, readonly string[]> = {
-  MPESA: ['MPESA_API_KEY', 'MPESA_PUBLIC_KEY', 'MPESA_SERVICE_PROVIDER_CODE'],
+  // I-7 WS3: align with the names the deployment actually supplies. The previous
+  // MPESA_PUBLIC_KEY/SERVICE_PROVIDER_CODE set did not match the configured
+  // MPESA_API_KEY/API_SECRET/PASSKEY values, so readiness reported credentials
+  // absent even when M-Pesa settings existed. A verified Vodacom contract must
+  // still confirm the real credential shape before activation.
+  MPESA: ['MPESA_API_KEY', 'MPESA_API_SECRET', 'MPESA_PASSKEY'],
   EMOLA: ['EMOLA_API_KEY', 'EMOLA_API_SECRET'],
   MKESH: ['MKESH_API_KEY', 'MKESH_API_SECRET'],
   CARD: ['CARD_API_KEY', 'CARD_API_SECRET'],
   BANK_TRANSFER: ['BANK_TRANSFER_API_KEY'],
   PAYPAL: ['PAYPAL_CLIENT_ID', 'PAYPAL_CLIENT_SECRET'],
+};
+
+/** Explicit integration-verification flags. Default false; never self-asserted. */
+const PROVIDER_VERIFIED_ENV_KEYS: Record<ProviderId, string> = {
+  MPESA: 'PROVIDER_MPESA_VERIFIED',
+  EMOLA: 'PROVIDER_EMOLA_VERIFIED',
+  MKESH: 'PROVIDER_MKESH_VERIFIED',
+  CARD: 'PROVIDER_CARD_VERIFIED',
+  BANK_TRANSFER: 'PROVIDER_BANK_TRANSFER_VERIFIED',
+  PAYPAL: 'PROVIDER_PAYPAL_VERIFIED',
 };
 
 /** Per-provider mode override variable, falling back to the global mode. */
@@ -77,6 +92,29 @@ export interface ProviderCredentials {
   apiSecret?: string;
   publicKey?: string;
   serviceProviderCode?: string;
+  passkey?: string;
+}
+
+export type ProviderReadinessClassification =
+  | 'SANDBOX_ONLY'
+  | 'CONFIGURED_UNVERIFIED'
+  | 'VERIFIED_INTEGRATION'
+  | 'PRODUCTION_READY';
+
+export interface ProviderReadiness {
+  id: ProviderId;
+  /** Payment channels served by this provider entry. */
+  channels: readonly string[];
+  requestedMode: ProviderMode;
+  effectiveMode: ProviderMode;
+  sandboxAvailable: true;
+  credentialsPresent: boolean;
+  credentialsMissing: readonly string[];
+  integrationVerified: boolean;
+  liveExecutionAuthorized: boolean;
+  productionReady: boolean;
+  classification: ProviderReadinessClassification;
+  reasons: readonly string[];
 }
 
 type Env = Record<string, string | undefined>;
@@ -177,6 +215,65 @@ export function hasProviderCredentials(provider: ProviderId, env: Env = process.
   return CREDENTIAL_ENV_KEYS[provider].every((key) => hasValue(env, key));
 }
 
+const PROVIDER_CHANNELS: Record<ProviderId, readonly string[]> = {
+  MPESA: ['M-Pesa'],
+  EMOLA: ['e-Mola'],
+  MKESH: ['mKesh'],
+  CARD: ['Visa', 'Mastercard'],
+  BANK_TRANSFER: ['Bank transfer'],
+  PAYPAL: ['PayPal'],
+};
+
+/**
+ * Reports the honest readiness classification for each provider entry.
+ *
+ * `sandboxAvailable` means the deterministic sandbox adapter can be used. It
+ * never means the channel is live. `integrationVerified` requires an explicit
+ * operator-set flag; no adapter can promote itself. Live execution remains
+ * hard-disabled, so `productionReady` is always false in this workstream.
+ */
+export function getProviderReadiness(env: Env = process.env): ProviderReadiness[] {
+  const config = loadProviderConfig(env);
+
+  return config.providers.map((provider) => {
+    const missing = CREDENTIAL_ENV_KEYS[provider.id].filter((key) => !hasValue(env, key));
+    const credentialsPresent = missing.length === 0;
+    const integrationVerified = hasValue(env, PROVIDER_VERIFIED_ENV_KEYS[provider.id])
+      && env[PROVIDER_VERIFIED_ENV_KEYS[provider.id]]?.trim().toLowerCase() === 'true';
+
+    const reasons: string[] = [];
+    if (!credentialsPresent) {
+      reasons.push(`Missing credentials: ${missing.join(', ')}`);
+    }
+    if (!integrationVerified) {
+      reasons.push('Integration contract/callback behaviour not verified against provider documentation');
+    }
+    if (!config.liveExecutionAuthorized) {
+      reasons.push('Live provider execution is not authorized');
+    }
+
+    const classification: ProviderReadinessClassification = credentialsPresent
+      ? (integrationVerified ? 'VERIFIED_INTEGRATION' : 'CONFIGURED_UNVERIFIED')
+      : 'SANDBOX_ONLY';
+
+    return {
+      id: provider.id,
+      channels: PROVIDER_CHANNELS[provider.id],
+      requestedMode: provider.requestedMode,
+      effectiveMode: provider.mode,
+      sandboxAvailable: true,
+      credentialsPresent,
+      credentialsMissing: missing,
+      integrationVerified,
+      liveExecutionAuthorized: config.liveExecutionAuthorized,
+      productionReady:
+        config.liveExecutionAuthorized && credentialsPresent && integrationVerified,
+      classification,
+      reasons,
+    };
+  });
+}
+
 /**
  * Reads provider credentials for a future adapter. Returns null in I-7.2.1
  * because live execution is not authorized, so no credential is ever handed
@@ -196,5 +293,6 @@ export function readProviderCredentials(
     apiSecret: env[`${provider}_API_SECRET`] ?? env[`${provider}_CLIENT_SECRET`],
     publicKey: env[`${provider}_PUBLIC_KEY`],
     serviceProviderCode: env[`${provider}_SERVICE_PROVIDER_CODE`],
+    passkey: env[`${provider}_PASSKEY`],
   };
 }

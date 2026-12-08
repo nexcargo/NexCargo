@@ -17,47 +17,10 @@ import {
   deriveProviderId,
   ingestProviderWebhookEvent,
 } from '@/infrastructure/payments/provider-webhook-event-store';
+import { verifyWebhookRequest } from '@/infrastructure/payments/webhook-verification';
 
-/** Webhook HMAC secret. Must be configured; unsigned callbacks are rejected. */
-const WEBHOOK_SECRET = process.env.WEBHOOK_SECRET;
 const MAX_TIMESTAMP_SKEW_MS = 5 * 60 * 1000; // ±5 minutes
-
-// ============================================================
-// HMAC-SHA256 Signature Verification
-// ============================================================
-
-async function verifyHmacSignature(payload: string, expectedSignature: string): Promise<boolean> {
-  // Fail closed: no signature or no configured secret means the callback is untrusted.
-  if (!expectedSignature || !WEBHOOK_SECRET) return false;
-
-  try {
-    const encoder = new TextEncoder();
-    const keyData = encoder.encode(WEBHOOK_SECRET);
-    const payloadData = encoder.encode(payload);
-
-    const cryptoKey = await crypto.subtle.importKey(
-      'raw',
-      keyData,
-      { name: 'HMAC', hash: 'SHA-256' },
-      false,
-      ['sign'],
-    );
-    const sigBuffer = await crypto.subtle.sign('HMAC', cryptoKey, payloadData);
-    const actualSignature = Array.from(new Uint8Array(sigBuffer))
-      .map((b) => b.toString(16).padStart(2, '0'))
-      .join('');
-
-    // Constant-time comparison
-    if (actualSignature.length !== expectedSignature.length) return false;
-    let result = 0;
-    for (let i = 0; i < actualSignature.length; i++) {
-      result |= actualSignature.charCodeAt(i) ^ expectedSignature.charCodeAt(i);
-    }
-    return result === 0;
-  } catch {
-    return false;
-  }
-}
+const MAX_TIMESTAMP_AGE_MS = 24 * 60 * 60 * 1000; // reject day-old replayed bodies
 
 // ============================================================
 // In-memory deduplication cache (production should use DB-based idempotency)
@@ -532,14 +495,23 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    // Extract signature header
-    const signatureHeader = request.headers.get('x-webhook-signature') ?? '';
-
-    // Step 1: Verify signature
-    const isValidSig = await verifyHmacSignature(rawBody, signatureHeader);
-    if (!isValidSig) {
+    // Step 1: Verify signature with the provider-scoped secret when configured,
+    // otherwise the shared secret. Payload timestamps older than 24h are rejected.
+    const verification = await verifyWebhookRequest({
+      rawBody,
+      headers: request.headers,
+      payload: parsed,
+      provider: deriveProviderId(parsed),
+      timestamp: parsed.timestamp,
+      maxSkewMs: MAX_TIMESTAMP_SKEW_MS,
+      maxAgeMs: MAX_TIMESTAMP_AGE_MS,
+    });
+    if (!verification.ok) {
       return NextResponse.json(
-        wrapInContractFramework({ error: 'Webhook signature verification failed', code: 'ERR_WEB_401' }, correlationId),
+        wrapInContractFramework(
+          { error: `Webhook verification failed: ${verification.reason}`, code: 'ERR_WEB_401' },
+          correlationId,
+        ),
         { status: 401, headers: { 'x-correlation-id': correlationId } },
       );
     }

@@ -13,11 +13,7 @@ import { assertApiAuthorization } from '@/lib/supabase/api-auth';
 import { wrapInContractFramework } from '@/modules/mod-001-marketplace/infrastructure/integrations/integration-wiring';
 import { resolveCorrelationId, createCorrelationContext } from '@/shared/standards/correlation-id-propagation';
 import { createAdminClient } from '@/infrastructure/database/supabase';
-import { buildEscrowPosition, reconcileEscrow } from '@/modules/mod-013-financial-infrastructure/domain/services/reconciliation-service';
-import type { ReconciliationChargebackRecord, ReconciliationRecoveryObligationRecord, ReconciliationRecoveryReceiptRecord, ReconciliationRefundRecord } from '@/modules/mod-013-financial-infrastructure/domain/services/reconciliation-service';
-import type { PaymentIntentRecord } from '@/modules/mod-005-escrow/infrastructure/repositories/payment-intent-repository';
-import type { FinancialLedgerEntryRecord } from '@/modules/mod-013-financial-infrastructure/infrastructure/repositories/financial-ledger-repository';
-import type { SettlementRequestRecord } from '@/modules/mod-013-financial-infrastructure/infrastructure/repositories/settlement-request-repository';
+import { loadReconciliationInputs } from '@/modules/mod-013-financial-infrastructure/domain/services/reconciliation-input-service';
 
 export async function GET(
   _request: NextRequest,
@@ -88,150 +84,24 @@ export async function GET(
       }
     }
 
-    // Fetch payment intents for this escrow
-    const { data: paymentIntents, error: piError } = await supabase
-      .schema('financial_schema').from('payment_intents')
-      .select('*')
-      .eq('escrow_id', escrowId)
-      .eq('is_deleted', false);
-
-    if (piError) {
-      return NextResponse.json(
-        wrapInContractFramework({ error: 'Failed to query payment intents', code: 'ERR_1000' }, correlationId),
-        { status: 500, headers: { 'x-correlation-id': correlationId } },
-      );
-    }
-
-    // Fetch settlement requests for this escrow
-    const { data: settlementRequests, error: srError } = await supabase
-      .schema('financial_schema').from('settlement_requests')
-      .select('*')
-      .eq('escrow_id', escrowId)
-      .eq('is_deleted', false);
-
-    if (srError) {
-      return NextResponse.json(
-        wrapInContractFramework({ error: 'Failed to query settlement requests', code: 'ERR_1000' }, correlationId),
-        { status: 500, headers: { 'x-correlation-id': correlationId } },
-      );
-    }
-
-    // I-7 WS2: refunds, recovery obligations/receipts and chargebacks are part of
-    // the financial position and must be reconciled, not ignored.
-    const { data: refunds, error: refundError } = await supabase
-      .schema('financial_schema').from('refund_instructions')
-      .select('id, escrow_id, amount, funded_refund_amount, commission_reversal_amount, recovery_refund_amount, status, accounting_status, ledger_transaction_reference, currency')
-      .eq('escrow_id', escrowId)
-      .eq('is_deleted', false);
-
-    if (refundError) {
-      return NextResponse.json(
-        wrapInContractFramework({ error: 'Failed to query refunds', code: 'ERR_1000' }, correlationId),
-        { status: 500, headers: { 'x-correlation-id': correlationId } },
-      );
-    }
-
-    const { data: recoveryObligations, error: obligationError } = await supabase
-      .schema('financial_schema').from('recovery_obligations')
-      .select('id, escrow_id, amount, recovered_amount, status, currency')
-      .eq('escrow_id', escrowId)
-      .eq('is_deleted', false);
-
-    if (obligationError) {
-      return NextResponse.json(
-        wrapInContractFramework({ error: 'Failed to query recovery obligations', code: 'ERR_1000' }, correlationId),
-        { status: 500, headers: { 'x-correlation-id': correlationId } },
-      );
-    }
-
-    let recoveryReceipts: Record<string, unknown>[] = [];
-    const obligationIds = (recoveryObligations ?? []).map((o: { id: string }) => o.id);
-    if (obligationIds.length > 0) {
-      const { data: receiptData, error: receiptError } = await supabase
-        .schema('financial_schema').from('recovery_receipts')
-        .select('id, obligation_id, amount, ledger_transaction_reference')
-        .in('obligation_id', obligationIds)
-        .eq('is_deleted', false);
-      if (receiptError) {
+    // I-7 WS3: one shared read path feeds both this route and the controlled
+    // reconciliation runner, so the two cannot drift.
+    const loaded = await loadReconciliationInputs(supabase, escrowId);
+    if (!loaded.ok) {
+      if (loaded.notFound) {
         return NextResponse.json(
-          wrapInContractFramework({ error: 'Failed to query recovery receipts', code: 'ERR_1000' }, correlationId),
-          { status: 500, headers: { 'x-correlation-id': correlationId } },
+          wrapInContractFramework({ error: 'Escrow not found', code: 'ERR_1004' }, correlationId),
+          { status: 404, headers: { 'x-correlation-id': correlationId } },
         );
       }
-      recoveryReceipts = receiptData ?? [];
-    }
-
-    const { data: chargebacks, error: chargebackError } = await supabase
-      .schema('financial_schema').from('chargeback_cases')
-      .select('id, escrow_id, amount, status, ledger_transaction_reference, currency')
-      .eq('escrow_id', escrowId)
-      .eq('is_deleted', false);
-
-    if (chargebackError) {
       return NextResponse.json(
-        wrapInContractFramework({ error: 'Failed to query chargebacks', code: 'ERR_1000' }, correlationId),
+        wrapInContractFramework({ error: loaded.message, code: 'ERR_1000' }, correlationId),
         { status: 500, headers: { 'x-correlation-id': correlationId } },
       );
     }
-
-    // Canonical references written by the authoritative RPCs.
-    const paymentRefs = (paymentIntents ?? []).map((pi: { id: string }) => `TXN-PAY-${pi.id}`);
-    const settlementRefs = (settlementRequests ?? []).map((sr: { id: string }) => `TXN-STL-INSTR-${sr.id}`);
-    const refundRefs = (refunds ?? []).flatMap((r: { id: string; funded_refund_amount?: number | string; commission_reversal_amount?: number | string; recovery_refund_amount?: number | string }) => {
-      const refs: string[] = [];
-      if (Number(r.funded_refund_amount ?? 0) > 0) refs.push(`TXN-REFUND-${r.id}`);
-      if (Number(r.recovery_refund_amount ?? 0) > 0) refs.push(`TXN-REFUND-RECOVERY-${r.id}`);
-      if (Number(r.commission_reversal_amount ?? 0) > 0) refs.push(`TXN-REFUND-FEE-${r.id}`);
-      return refs;
-    });
-    const recoveryRefs = recoveryReceipts
-      .filter((r) => Boolean(r.ledger_transaction_reference))
-      .map((r) => `TXN-RCV-${String(r.id)}`);
-    const chargebackRefs = (chargebacks ?? [])
-      .filter((c: { ledger_transaction_reference?: string | null }) => Boolean(c.ledger_transaction_reference))
-      .map((c: { id: string }) => `TXN-CB-${c.id}`);
-    const allRefs = [...new Set([...paymentRefs, ...settlementRefs, ...refundRefs, ...recoveryRefs, ...chargebackRefs])];
-
-    let ledgerEntries: Record<string, unknown>[] = [];
-    if (allRefs.length > 0) {
-      const { data: leData, error: leError } = await supabase
-        .schema('financial_schema').from('financial_ledger_entries')
-        .select('*')
-        .in('transaction_reference', allRefs)
-        .eq('is_deleted', false);
-      if (leError) {
-        return NextResponse.json(
-          wrapInContractFramework({ error: 'Failed to query ledger entries', code: 'ERR_1000' }, correlationId),
-          { status: 500, headers: { 'x-correlation-id': correlationId } },
-        );
-      }
-      ledgerEntries = leData ?? [];
-    }
-
-    const position = buildEscrowPosition({
-      escrow_amount: Number((escrow as unknown as { amount?: number | string }).amount ?? 0),
-      paymentIntents: (paymentIntents ?? []) as unknown as PaymentIntentRecord[],
-      settlementRequests: (settlementRequests ?? []) as unknown as SettlementRequestRecord[],
-      refunds: (refunds ?? []) as unknown as ReconciliationRefundRecord[],
-      chargebacks: (chargebacks ?? []) as unknown as ReconciliationChargebackRecord[],
-    });
-
-    const result = reconcileEscrow(
-      escrowId,
-      (paymentIntents ?? []) as unknown as PaymentIntentRecord[],
-      ledgerEntries as unknown as FinancialLedgerEntryRecord[],
-      (settlementRequests ?? []) as unknown as SettlementRequestRecord[],
-      {
-        refunds: (refunds ?? []) as unknown as ReconciliationRefundRecord[],
-        recoveryObligations: (recoveryObligations ?? []) as unknown as ReconciliationRecoveryObligationRecord[],
-        recoveryReceipts: recoveryReceipts as unknown as ReconciliationRecoveryReceiptRecord[],
-        chargebacks: (chargebacks ?? []) as unknown as ReconciliationChargebackRecord[],
-        position,
-      },
-    );
 
     return NextResponse.json(
-      wrapInContractFramework(result, correlationId),
+      wrapInContractFramework(loaded.data.result, correlationId),
       { status: 200, headers: { 'x-correlation-id': correlationId } },
     );
   } catch (error) {

@@ -4,3 +4,4 @@
 export * from './provider-interface';
 export * from './sandbox-adapter';
 export * from './provider-registry';
+export * from './provider-config';
