@@ -21,8 +21,8 @@ describe('createPaymentLedgerPair', () => {
     expect(pairs[1].debitCreditType).toBe('CREDIT');
     expect(pairs[0].amount).toBe(5000);
     expect(pairs[1].amount).toBe(5000);
-    expect(pairs[0].transactionReference).toBe('pay-pay-001');
-    expect(pairs[1].transactionReference).toBe('pay-pay-001');
+    expect(pairs[0].transactionReference).toBe('TXN-PAY-pay-001');
+    expect(pairs[1].transactionReference).toBe('TXN-PAY-pay-001');
     expect(pairs[0].entryType).toBe('PAYMENT');
   });
 });
@@ -47,8 +47,8 @@ describe('reconcileEscrow', () => {
     escrow_id: overrides.escrow_id ?? 'escrow-001',
     amount: overrides.amount ?? 5000,
     currency: overrides.currency ?? CurrencyCode.MZN,
-    payment_method: 'MPESA' as any,
-    status: (overrides.status ?? 'INITIATED') as any,
+    payment_method: 'MPESA' as PaymentIntentRecord['payment_method'],
+    status: (overrides.status ?? 'INITIATED') as PaymentIntentRecord['status'],
     idempotency_key: overrides.idempotency_key ?? 'idem-test',
     fee_amount: 0,
     is_deleted: false,
@@ -59,7 +59,7 @@ describe('reconcileEscrow', () => {
 
   const makeLedgerEntry = (overrides: Partial<FinancialLedgerEntryRecord>): FinancialLedgerEntryRecord => ({
     id: overrides.id ?? 'le-001',
-    transaction_reference: overrides.transaction_reference ?? 'pay-pi-001',
+    transaction_reference: overrides.transaction_reference ?? 'TXN-PAY-pi-001',
     entry_sequence: overrides.entry_sequence ?? 1,
     debit_credit_type: overrides.debit_credit_type ?? 'DEBIT',
     amount: overrides.amount ?? 5000,
@@ -68,6 +68,7 @@ describe('reconcileEscrow', () => {
     destination: overrides.destination ?? 'shipper_payout_pending',
     entry_type: overrides.entry_type ?? 'PAYMENT',
     reconciliation_status: overrides.reconciliation_status ?? 'PENDING',
+    external_ledger_reference: overrides.external_ledger_reference ?? null,
     is_deleted: false,
     created_at: new Date(),
     updated_at: new Date(),
@@ -92,8 +93,8 @@ describe('reconcileEscrow', () => {
   it('returns ALIGNED when all payments have complete ledger pairs', () => {
     const intents = [makePaymentIntent({ id: 'pi-001', status: 'CONFIRMED', amount: 5000 })];
     const entries = [
-      makeLedgerEntry({ transaction_reference: 'pay-pi-001', entry_sequence: 1, amount: 5000 }),
-      makeLedgerEntry({ id: 'le-002', transaction_reference: 'pay-pi-001', entry_sequence: 2, amount: 5000 }),
+      makeLedgerEntry({ transaction_reference: 'TXN-PAY-pi-001', entry_sequence: 1, amount: 5000 }),
+      makeLedgerEntry({ id: 'le-002', transaction_reference: 'TXN-PAY-pi-001', entry_sequence: 2, debit_credit_type: 'CREDIT', amount: 5000 }),
     ];
     const settlements: SettlementRequestRecord[] = [];
 
@@ -117,7 +118,7 @@ describe('reconcileEscrow', () => {
   it('detects ledger discrepancy when only one side exists', () => {
     const intents = [makePaymentIntent({ id: 'pi-001', status: 'CONFIRMED', amount: 5000 })];
     const entries = [
-      makeLedgerEntry({ id: 'le-incomplete', transaction_reference: 'pay-pi-001', entry_sequence: 1, amount: 5000 }),
+      makeLedgerEntry({ id: 'le-incomplete', transaction_reference: 'TXN-PAY-pi-001', entry_sequence: 1, amount: 5000 }),
     ];
     const settlements: SettlementRequestRecord[] = [];
 
@@ -161,5 +162,69 @@ describe('reconcileEscrow', () => {
     expect(result.totalConfirmedAmount).toBe(5000);
     expect(result.totalSettlementAmount).toBe(4000);
     expect(result.totalExecutedAmount).toBe(4000);
+  });
+
+  it('reconciles an executed settlement against the canonical TXN-STL-INSTR- reference', () => {
+    const intents: PaymentIntentRecord[] = [];
+    const settlements = [
+      makeSettlementRequest({ id: 'sr-001', approval_status: 'EXECUTED', settlement_type: 'MILESTONE', settlement_amount: 4000 }),
+    ];
+    const entries = [
+      makeLedgerEntry({ id: 's1', transaction_reference: 'TXN-STL-INSTR-sr-001', entry_sequence: 3, debit_credit_type: 'DEBIT', amount: 4000, entry_type: 'SETTLEMENT', reconciliation_status: 'ALIGNED', external_ledger_reference: 'PROV-REF-1' }),
+      makeLedgerEntry({ id: 's2', transaction_reference: 'TXN-STL-INSTR-sr-001', entry_sequence: 4, debit_credit_type: 'CREDIT', amount: 4000, entry_type: 'SETTLEMENT', reconciliation_status: 'ALIGNED', external_ledger_reference: 'PROV-REF-1' }),
+    ];
+
+    const result = reconcileEscrow('escrow-001', intents, entries, settlements);
+    expect(result.alignment).toBe('ALIGNED');
+    expect(result.mismatchCount).toBe(0);
+    expect(result.partialReleaseCount).toBe(1);
+    expect(result.fullReleaseCount).toBe(0);
+  });
+
+  it('treats an issued-but-unconfirmed instruction as PENDING, not a mismatch', () => {
+    const intents: PaymentIntentRecord[] = [];
+    const settlements = [
+      makeSettlementRequest({ id: 'sr-001', approval_status: 'APPROVED', settlement_amount: 3000 }),
+    ];
+    (settlements[0] as unknown as { bank_execution_reference: string }).bank_execution_reference = 'STL-INSTR-sr-001';
+    const entries = [
+      makeLedgerEntry({ id: 's1', transaction_reference: 'TXN-STL-INSTR-sr-001', entry_sequence: 1, debit_credit_type: 'DEBIT', amount: 3000, entry_type: 'SETTLEMENT' }),
+      makeLedgerEntry({ id: 's2', transaction_reference: 'TXN-STL-INSTR-sr-001', entry_sequence: 2, debit_credit_type: 'CREDIT', amount: 3000, entry_type: 'SETTLEMENT' }),
+    ];
+
+    const result = reconcileEscrow('escrow-001', intents, entries, settlements);
+    expect(result.alignment).toBe('PENDING');
+    expect(result.mismatchCount).toBe(0);
+    expect(result.pendingInstructionCount).toBe(1);
+  });
+
+  it('flags an executed settlement without external ledger evidence', () => {
+    const intents: PaymentIntentRecord[] = [];
+    const settlements = [
+      makeSettlementRequest({ id: 'sr-001', approval_status: 'EXECUTED', settlement_amount: 3000 }),
+    ];
+    const entries = [
+      makeLedgerEntry({ id: 's1', transaction_reference: 'TXN-STL-INSTR-sr-001', entry_sequence: 1, debit_credit_type: 'DEBIT', amount: 3000, entry_type: 'SETTLEMENT', reconciliation_status: 'PENDING' }),
+      makeLedgerEntry({ id: 's2', transaction_reference: 'TXN-STL-INSTR-sr-001', entry_sequence: 2, debit_credit_type: 'CREDIT', amount: 3000, entry_type: 'SETTLEMENT', reconciliation_status: 'PENDING' }),
+    ];
+
+    const result = reconcileEscrow('escrow-001', intents, entries, settlements);
+    expect(result.alignment).toBe('MISMATCH_DETECTED');
+    expect(result.mismatches.some(m => m.type === 'SETTLEMENT_MISMATCH')).toBe(true);
+  });
+
+  it('flags a failed settlement that carries aligned external evidence', () => {
+    const intents: PaymentIntentRecord[] = [];
+    const settlements = [
+      makeSettlementRequest({ id: 'sr-001', approval_status: 'FAILED', settlement_amount: 3000 }),
+    ];
+    const entries = [
+      makeLedgerEntry({ id: 's1', transaction_reference: 'TXN-STL-INSTR-sr-001', entry_sequence: 1, debit_credit_type: 'DEBIT', amount: 3000, entry_type: 'SETTLEMENT', reconciliation_status: 'ALIGNED', external_ledger_reference: 'PROV-REF-1' }),
+      makeLedgerEntry({ id: 's2', transaction_reference: 'TXN-STL-INSTR-sr-001', entry_sequence: 2, debit_credit_type: 'CREDIT', amount: 3000, entry_type: 'SETTLEMENT', reconciliation_status: 'ALIGNED', external_ledger_reference: 'PROV-REF-1' }),
+    ];
+
+    const result = reconcileEscrow('escrow-001', intents, entries, settlements);
+    expect(result.alignment).toBe('MISMATCH_DETECTED');
+    expect(result.mismatches.some(m => m.type === 'SETTLEMENT_MISMATCH')).toBe(true);
   });
 });

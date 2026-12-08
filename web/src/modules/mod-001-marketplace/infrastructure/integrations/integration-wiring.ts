@@ -233,6 +233,22 @@ export function evaluateRBAC(role: string, resource: string, action: string): RB
     settlement_create: ['SHIPPER', 'ADMIN', 'SUPER_ADMIN'],
     settlement_approve: ['SUPER_ADMIN'],
     settlement_execute: ['SHIPPER', 'ADMIN', 'SUPER_ADMIN'],
+    // I-7.4.1: refunds have their own authority surface. Requesting is a participant action
+    // (or governance); authorizing and rejecting are financial decisions reserved to
+    // ADMIN/SUPER_ADMIN. MODERATOR is absent from every refund resource, so a moderation
+    // grant can never be widened into a refund write even if the route layer were bypassed.
+    refund_request: ['SHIPPER', 'TRANSPORTER', 'ADMIN', 'SUPER_ADMIN'],
+    refund_read: ['SHIPPER', 'TRANSPORTER', 'ADMIN', 'SUPER_ADMIN'],
+    refund_authorize: ['ADMIN', 'SUPER_ADMIN'],
+    refund_reject: ['ADMIN', 'SUPER_ADMIN'],
+    // I-7.4.2: preparation and submission are financial acts reserved to
+    // ADMIN/SUPER_ADMIN. MODERATOR is absent from every refund action.
+    // NOTE: refund_submit is intentionally not wired to any authenticated client
+    // route. Actual provider submission runs through the service-role execution
+    // service (submit_refund_execution is service_role-only), so this RBAC entry
+    // documents the governance-tier boundary and cannot authorize a direct call.
+    refund_prepare: ['ADMIN', 'SUPER_ADMIN'],
+    refund_submit: ['ADMIN', 'SUPER_ADMIN'],
   };
 
   const allowedActions: Record<string, string[]> = {
@@ -250,6 +266,16 @@ export function evaluateRBAC(role: string, resource: string, action: string): RB
     // decision, never a moderation action. MODERATOR is deliberately absent here even though it
     // holds `disputes` + `update`; MOD-005 §4.4 and PROMPT 0 v1.3 permit only ADMIN/SUPER_ADMIN.
     resolve: ['ADMIN', 'SUPER_ADMIN'],
+    // I-7.4.1: refund authority. Requesting is participant-scoped in the RPC; authorization and
+    // rejection are the financial acts and are governance-only. MODERATOR never appears here.
+    refund_request: ['SHIPPER', 'TRANSPORTER', 'ADMIN', 'SUPER_ADMIN'],
+    refund_read: ['SHIPPER', 'TRANSPORTER', 'ADMIN', 'SUPER_ADMIN'],
+    refund_authorize: ['ADMIN', 'SUPER_ADMIN'],
+    refund_reject: ['ADMIN', 'SUPER_ADMIN'],
+    // I-7.4.2: preparation and submission are financial acts reserved to
+    // ADMIN/SUPER_ADMIN. MODERATOR is absent from every refund action.
+    refund_prepare: ['ADMIN', 'SUPER_ADMIN'],
+    refund_submit: ['ADMIN', 'SUPER_ADMIN'],
     payment_initiate_create: ['SHIPPER', 'ADMIN', 'SUPER_ADMIN'], // alias kept for clarity? no...
   };
   

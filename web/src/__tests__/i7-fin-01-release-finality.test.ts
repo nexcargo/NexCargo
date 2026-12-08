@@ -154,7 +154,12 @@ describe('I-7-FIN-01 — application call graph', () => {
   });
 
   it('dispute route reports decision-only semantics', () => {
-    expect(disputeRoute).toContain('settlementInstructionRequired: true');
+    // I-7 WS2 / D8: whether an instruction is required is now driven by the
+    // explicitly allocated refund/settlement amounts, not a hard-coded true.
+    expect(disputeRoute).toContain('settlementInstructionRequired:');
+    expect(disputeRoute).toContain('refundInstructionRequired:');
+    expect(disputeRoute).toContain('settlementAmount: result.settlement_amount');
+    expect(disputeRoute).toContain('refundAmount: result.refund_amount');
     expect(disputeRoute).toContain('fundsMoved: false');
     expect(disputeRoute).toContain('remains in DISPUTE_HOLD');
   });

@@ -19,8 +19,8 @@ import { SettlementExecutionService } from '@/infrastructure/services/settlement
 /** Valid trigger events */
 const VALID_TRIGGER_EVENTS = ['PICKUP_CONFIRMED', 'BORDER_CROSSING', 'DELIVERY_CONFIRMED', 'POD_APPROVED'] as const;
 
-/** Valid settlement types */
-const VALID_SETTLEMENT_TYPES = ['FULL', 'MILESTONE', 'REFUND'] as const;
+/** Valid settlement types. I-7.4.1: REFUND is not a settlement type. */
+const VALID_SETTLEMENT_TYPES = ['FULL', 'MILESTONE'] as const;
 
 export async function POST(request: NextRequest) {
   const correlationId = resolveCorrelationId(Object.fromEntries(request.headers.entries()));
@@ -131,6 +131,14 @@ async function handleCreation(request: NextRequest, correlationId: string): Prom
   if (!validatedTriggerEvent) {
     throw new ValidationError(
       `Invalid triggerEvent: ${triggerEvent}. Allowed: ${VALID_TRIGGER_EVENTS.join(', ')}`,
+    );
+  }
+
+  // I-7.4.1: REFUND must never be coerced into a settlement. Reject it explicitly instead of
+  // letting an unrecognised value fall through to the FULL default.
+  if (String(settlementType).toUpperCase() === 'REFUND') {
+    throw new ValidationError(
+      'REFUND is not a settlement type. Use the dedicated refund workflow (POST /api/refunds).',
     );
   }
 

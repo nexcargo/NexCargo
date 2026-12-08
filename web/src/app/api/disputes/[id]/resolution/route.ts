@@ -20,6 +20,15 @@ import { createClient } from '@/lib/supabase/server';
 const VALID_OUTCOMES = ['RELEASE_TO_TRANSPORTER', 'REFUND_TO_SHIPPER', 'SPLIT_SETTLEMENT'];
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
+function parseOptionalAmount(value: unknown, field: string): number | null {
+  if (value === undefined || value === null || value === '') return null;
+  const amount = Number(value);
+  if (!Number.isFinite(amount) || amount < 0) {
+    throw new ValidationError(`${field} must be a non-negative number`);
+  }
+  return amount;
+}
+
 export async function POST(
   request: NextRequest,
   { params }: { params: Promise<{ id: string }> },
@@ -45,9 +54,18 @@ export async function POST(
     const resolutionSummary =
       typeof body?.resolutionSummary === 'string' ? body.resolutionSummary.trim() : null;
 
+    // I-7 WS2 / D8: SPLIT_SETTLEMENT requires explicit, non-negative allocations.
+    const refundAmount = parseOptionalAmount(body?.refundAmount, 'refundAmount');
+    const settlementAmount = parseOptionalAmount(body?.settlementAmount, 'settlementAmount');
+
     if (!VALID_OUTCOMES.includes(outcome)) {
       throw new ValidationError(
         `Invalid outcome: ${outcome}. Allowed: ${VALID_OUTCOMES.join(', ')}`,
+      );
+    }
+    if (outcome === 'SPLIT_SETTLEMENT' && (refundAmount === null || settlementAmount === null)) {
+      throw new ValidationError(
+        'SPLIT_SETTLEMENT requires both refundAmount and settlementAmount',
       );
     }
 
@@ -58,6 +76,8 @@ export async function POST(
       p_outcome: outcome,
       p_resolution_summary: resolutionSummary,
       p_correlation_id: UUID_PATTERN.test(correlationId) ? correlationId : null,
+      p_refund_amount: refundAmount,
+      p_settlement_amount: settlementAmount,
     });
 
     if (error) {
@@ -92,7 +112,10 @@ export async function POST(
       if (
         message.includes('INVALID_OUTCOME') ||
         message.includes('ESCROW_NOT_IN_DISPUTE_HOLD') ||
-        message.includes('INVALID_TARGET_STATE')
+        message.includes('INVALID_TARGET_STATE') ||
+        message.includes('EXPLICIT_ALLOCATION_REQUIRED') ||
+        message.includes('INVALID_ALLOCATION') ||
+        message.includes('ALLOCATION_MISMATCH')
       ) {
         return NextResponse.json(
           wrapInContractFramework({ error: message.split(':')[0], code: 'ERR_1002' }, correlationId),
@@ -115,7 +138,11 @@ export async function POST(
         resolutionOutcome: outcome,
         decisionMakerId: authCtx.userId,
         releaseAuthorised: true,
-        settlementInstructionRequired: true,
+        settlementInstructionRequired: Number(result.settlement_amount ?? settlementAmount ?? 0) > 0,
+        refundInstructionRequired: Number(result.refund_amount ?? refundAmount ?? 0) > 0,
+        refundAmount: result.refund_amount ?? refundAmount ?? 0,
+        settlementAmount: result.settlement_amount ?? settlementAmount ?? 0,
+        heldBalanceAtDecision: result.held_balance_at_decision ?? null,
         fundsMoved: false,
         externalExecution: 'AUTHORISED_PAYMENT_PROVIDER_ONLY',
         message:

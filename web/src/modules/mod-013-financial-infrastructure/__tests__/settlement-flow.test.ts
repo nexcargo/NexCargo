@@ -19,8 +19,8 @@ const makePi = (overrides: { id?: string; escrow_id?: string; amount?: number; c
   escrow_id: overrides.escrow_id ?? 'esc-001',
   amount: overrides.amount ?? 5000,
   currency: overrides.currency ?? CurrencyCode.MZN,
-  payment_method: 'MPESA' as any,
-  status: (overrides.status ?? 'INITIATED') as any,
+  payment_method: 'MPESA' as PaymentIntentRecord['payment_method'],
+  status: (overrides.status ?? 'INITIATED') as PaymentIntentRecord['status'],
   idempotency_key: overrides.idempotency_key ?? 'idem-test',
   fee_amount: 0,
   is_deleted: false,
@@ -31,7 +31,7 @@ const makePi = (overrides: { id?: string; escrow_id?: string; amount?: number; c
 
 const makeLe = (overrides: Partial<FinancialLedgerEntryRecord>): FinancialLedgerEntryRecord => ({
   id: overrides.id ?? 'le-001',
-  transaction_reference: overrides.transaction_reference ?? 'pay-pi-001',
+  transaction_reference: overrides.transaction_reference ?? 'TXN-PAY-pi-001',
   entry_sequence: overrides.entry_sequence ?? 1,
   debit_credit_type: overrides.debit_credit_type ?? 'DEBIT',
   amount: overrides.amount ?? 5000,
@@ -78,8 +78,8 @@ describe('Complete Settlement Happy Path', () => {
     // Step 3: Reconcile with matched pairs
     const intents = [makePi({ id: 'pi-001', status: 'CONFIRMED', amount: 5000 })];
     const entries = [
-      makeLe({ transaction_reference: 'pay-pi-001', entry_sequence: 1, amount: 5000 }),
-      makeLe({ transaction_reference: 'pay-pi-001', entry_sequence: 2, amount: 5000 }),
+      makeLe({ transaction_reference: 'TXN-PAY-pi-001', entry_sequence: 1, amount: 5000 }),
+      makeLe({ transaction_reference: 'TXN-PAY-pi-001', entry_sequence: 2, debit_credit_type: 'CREDIT', amount: 5000 }),
     ];
     const result = reconcileEscrow('esc-001', intents, entries, []);
     expect(result.alignment).toBe('ALIGNED');

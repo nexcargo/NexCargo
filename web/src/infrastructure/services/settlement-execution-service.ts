@@ -39,8 +39,8 @@ export interface SettlementExecutionResult {
 /** Valid trigger events per migration 007 CHECK constraint */
 const VALID_TRIGGER_EVENTS = ['PICKUP_CONFIRMED', 'BORDER_CROSSING', 'DELIVERY_CONFIRMED', 'POD_APPROVED'];
 
-/** Valid settlement types */
-const VALID_SETTLEMENT_TYPES = ['FULL', 'MILESTONE', 'REFUND'];
+/** Valid settlement types. I-7.4.1: REFUND is a dedicated workflow, not a settlement. */
+const VALID_SETTLEMENT_TYPES = ['FULL', 'MILESTONE'];
 
 export class SettlementExecutionService {
   /**
@@ -81,6 +81,16 @@ export class SettlementExecutionService {
         action: 'settlement_not_approved',
         shipperId: '',
         message: `Settlement must be APPROVED before instruction, got: ${settlement.approval_status}`,
+      };
+    }
+
+    // I-7.4.1: a REFUND settlement record must never reach the settlement instruction path.
+    if (settlement.settlement_type === 'REFUND') {
+      return {
+        success: false,
+        action: 'refund_not_settlement',
+        shipperId: '',
+        message: 'REFUND is not a settlement type; use the dedicated refund workflow.',
       };
     }
 
@@ -278,7 +288,7 @@ export class SettlementExecutionService {
   async createRequest(params: {
     escrowId: string;
     triggerEvent: string;
-    settlementType: 'FULL' | 'MILESTONE' | 'REFUND';
+    settlementType: 'FULL' | 'MILESTONE';
     settlementAmount: number;
     userId: string;
     correlationId?: string;
