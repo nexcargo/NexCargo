@@ -233,7 +233,7 @@ describe('I-7.1 webhook ingress hardening (H2)', () => {
   );
 
   it('fails closed when the signature or configured secret is missing', () => {
-    expect(route).toContain('if (!expectedSignature || !WEBHOOK_SECRET) return false;');
+    expect(route).toContain('verifyWebhookRequest');
     expect(route).not.toContain("return true; // Allow unsigned in sandbox mode");
     expect(route).not.toContain('c4-mock-secret-do-not-use-in-production');
   });

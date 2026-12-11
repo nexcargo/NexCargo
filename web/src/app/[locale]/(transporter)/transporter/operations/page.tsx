@@ -11,6 +11,7 @@ import {
   TrackingRecordRepository,
   type TrackingRecordApiShape,
 } from '@/modules/mod-003-tracking/infrastructure/repositories/tracking-record-repository';
+import { ShipmentRepository, type ShipmentApiShape } from '@/modules/mod-003-tracking/infrastructure/repositories/shipment-repository';
 import { getTransporterContext } from '../../transporter-session';
 import { formatDateTime, trackingStatusVariant } from '../../presentation';
 
@@ -33,11 +34,15 @@ export default async function TransporterOperationsPage({
   const ctx = await getTransporterContext();
   if (!ctx) return null;
 
-  const [records, bookings] = await Promise.all([
+  const [records, bookings, shipments] = await Promise.all([
     new TrackingRecordRepository().listByTransporter(ctx.userId),
     new BookingsRepository().listByTransporter(ctx.userId),
+    new ShipmentRepository().list({ transporterId: ctx.userId }),
   ]);
   const bookingById = new Map<string, BookingApiShape>(bookings.map((b) => [b.bookingId, b]));
+  const shipmentByTrackingId = new Map<string, ShipmentApiShape>(
+    shipments.filter((shipment) => shipment.trackingId).map((shipment) => [shipment.trackingId as string, shipment]),
+  );
   const ordered = [...records].sort((a, b) => b.lastUpdated.localeCompare(a.lastUpdated));
 
   const sections = [
@@ -90,6 +95,7 @@ export default async function TransporterOperationsPage({
                       <thead>
                         <tr className="border-b border-[#E8E6E3] dark:border-zinc-800">
                           <th scope="col" className={TH}>{t('col_tracking_reference')}</th>
+                          <th scope="col" className={`${TH} hidden lg:table-cell`}>{t('col_shipment_record')}</th>
                           <th scope="col" className={TH}>{t('col_route')}</th>
                           <th scope="col" className={TH}>{t('col_status')}</th>
                           <th scope="col" className={`${TH} hidden md:table-cell`}>{t('col_last_updated')}</th>
@@ -102,6 +108,7 @@ export default async function TransporterOperationsPage({
                             key={record.id}
                             record={record}
                             booking={bookingById.get(record.bookingId)}
+                            shipment={shipmentByTrackingId.get(record.id)}
                             locale={locale}
                             t={t}
                           />
@@ -122,17 +129,33 @@ export default async function TransporterOperationsPage({
 function OperationRow({
   record,
   booking,
+  shipment,
   locale,
   t,
 }: {
   record: TrackingRecordApiShape;
   booking: BookingApiShape | undefined;
+  shipment: ShipmentApiShape | undefined;
   locale: string;
   t: Translator;
 }) {
   return (
     <tr className="border-b border-[#E8E6E3] last:border-0 dark:border-zinc-800">
       <td className={`${TD} font-mono text-zinc-700 dark:text-zinc-300`}>{record.trackingRef}</td>
+      <td className={`${TD} hidden lg:table-cell`}>
+        {shipment ? (
+          <div className="space-y-1">
+            <span className="block font-mono text-xs text-zinc-700 dark:text-zinc-300">
+              {shipment.id.slice(0, 8)}
+            </span>
+            <Badge variant={trackingStatusVariant(shipment.status)}>
+              {t(`tracking_status_${shipment.status}`)}
+            </Badge>
+          </div>
+        ) : (
+          <span className="text-zinc-500 dark:text-zinc-400">{t('shipment_record_missing')}</span>
+        )}
+      </td>
       <td className="px-3 py-3 align-top text-sm">
         {booking ? (
           <>

@@ -63,7 +63,19 @@ export interface Document extends BaseEntity {
   expiryDate?: Date;
   /** Optional issue date for documents with validity periods */
   issueDate?: Date;
+  /**
+   * I-8 WP-5 malware-scan lifecycle. A document may be stored while PENDING, but
+   * it is not downloadable until the verdict is CLEAN.
+   */
+  scanStatus?: DocumentScanStatus;
+  /** Identifier of the scanning adapter that produced the verdict. */
+  scanEngine?: string;
+  /** When the scan verdict was recorded. */
+  scannedAt?: Date;
 }
+
+/** I-8 WP-5 document scan lifecycle. */
+export type DocumentScanStatus = 'PENDING' | 'CLEAN' | 'REJECTED' | 'ERROR';
 
 /**
  * DocumentVersion — immutable version of a document.

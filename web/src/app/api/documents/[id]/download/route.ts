@@ -10,6 +10,11 @@ import { assertApiAuthorization } from '@/lib/supabase/api-auth';
 import { DocumentRepository } from '@/modules/mod-004-documents/infrastructure/repositories/document-repository';
 import { getFileUrl } from '@/modules/mod-004-documents/infrastructure/storage/nexca-storage';
 import { verifyDocumentAccess } from '@/modules/mod-004-documents/infrastructure/authorization/document-access';
+import {
+  isDocumentDownloadable,
+  scanBlockMessage,
+  scanStatusForPolicy,
+} from '@/modules/mod-004-documents/infrastructure/security/document-scan-policy';
 
 interface RouteParams {
   params: Promise<{ id: string }>;
@@ -58,6 +63,18 @@ export async function GET(request: NextRequest, { params }: RouteParams) {
       return NextResponse.json(
         wrapInContractFramework({ error: 'You do not have permission to access this document', code: 'ERR_1004' }, correlationId),
         { status: 403, headers: { 'x-correlation-id': correlationId } },
+      );
+    }
+
+    // I-8 WP-5 fail-closed gate: only a CLEAN scan verdict is downloadable.
+    // PENDING, REJECTED and ERROR are all refused before any signed URL is issued.
+    if (!isDocumentDownloadable(document)) {
+      return NextResponse.json(
+        wrapInContractFramework(
+          { error: scanBlockMessage(scanStatusForPolicy(document)), code: 'ERR_1005' },
+          correlationId,
+        ),
+        { status: 409, headers: { 'x-correlation-id': correlationId } },
       );
     }
 

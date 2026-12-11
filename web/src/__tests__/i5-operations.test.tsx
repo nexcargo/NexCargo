@@ -138,6 +138,8 @@ const listDrivers = vi.fn();
 const createAssignment = vi.fn();
 const updateAssignment = vi.fn();
 const getAssignment = vi.fn();
+const listShipments = vi.fn();
+const getShipmentByTracking = vi.fn();
 const fetchDriverById = vi.fn();
 const fetchDriverByBusinessKey = vi.fn();
 const fetchFleetById = vi.fn();
@@ -175,6 +177,14 @@ vi.doMock('@/modules/mod-014-fleet-assets/infrastructure/repositories/fleet-repo
     getDriverById = fetchDriverById;
     getDriverByBusinessKey = fetchDriverByBusinessKey;
     getFleetById = fetchFleetById;
+  },
+}));
+vi.doMock('@/modules/mod-003-tracking/infrastructure/repositories/shipment-repository', () => ({
+  ShipmentRepository: class {
+    list = listShipments;
+    getByTrackingId = getShipmentByTracking;
+    getById = vi.fn(async () => null);
+    getByBookingId = vi.fn(async () => null);
   },
 }));
 
@@ -302,6 +312,8 @@ beforeEach(() => {
   fetchDriverById.mockResolvedValue(driver);
   fetchDriverByBusinessKey.mockResolvedValue(driver);
   fetchFleetById.mockResolvedValue({ id: driver.fleetId, ownerId: USER_ID });
+  listShipments.mockResolvedValue([]);
+  getShipmentByTracking.mockResolvedValue(null);
 });
 
 describe('I-5 §3H — the offered transitions come from the authoritative state machines', () => {

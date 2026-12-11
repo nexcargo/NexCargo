@@ -177,7 +177,7 @@ describe('I-7.4.2 — application routes', () => {
 
   it('webhook route uses HMAC + durable processing + confirm_refund_via_webhook', () => {
     expect(webhookRoute).toContain('confirm_refund_via_webhook');
-    expect(webhookRoute).toContain('verifyHmacSignature');
+    expect(webhookRoute).toContain('verifyWebhookRequest');
     expect(webhookRoute).toContain('ingestProviderWebhookEvent');
     expect(webhookRoute).toContain('claimProviderWebhookEvent');
     expect(webhookRoute).toContain('completeProviderWebhookEvent');

@@ -16,6 +16,7 @@ interface GpsUpdateRow {
   source: string;
   is_offline: boolean;
   battery_level: number | null;
+  client_event_id: string | null;
   created_at: string;
 }
 
@@ -31,6 +32,7 @@ export interface GpsUpdateApiShape {
   source: string;
   isOffline: boolean;
   batteryLevel: number | undefined;
+  clientEventId: string | undefined;
   createdAt: string;
 }
 
@@ -44,6 +46,22 @@ export interface CreateGpsUpdateParams {
   source: string;
   isOffline?: boolean;
   batteryLevel?: number;
+  /** Device capture time (event time). Defaults to server now() for online samples. */
+  timestamp?: string;
+  /** I-8 WP-4 device-generated identity used for idempotent offline replay. */
+  clientEventId?: string;
+}
+
+/**
+ * Raised when an offline replay collides with the idempotency boundary
+ * (tracking_id, client_event_id). The caller classifies it as DUPLICATE rather
+ * than a failure.
+ */
+export class DuplicateGpsEventError extends Error {
+  constructor(trackingId: string, clientEventId: string) {
+    super(`GPS event ${clientEventId} already exists for tracking ${trackingId}`);
+    this.name = 'DuplicateGpsEventError';
+  }
 }
 
 /**
@@ -62,22 +80,59 @@ export class GpsUpdateRepository {
         tracking_id: params.trackingId,
         latitude: params.latitude,
         longitude: params.longitude,
-        timestamp: new Date().toISOString(),
+        timestamp: params.timestamp ?? new Date().toISOString(),
         speed_kmh: params.speedKmh ?? null,
         heading_degrees: params.headingDegrees ?? null,
         accuracy_meters: params.accuracyMeters ?? null,
         source: params.source,
         is_offline: params.isOffline ?? false,
         battery_level: params.batteryLevel ?? null,
+        client_event_id: params.clientEventId ?? null,
       })
       .select()
       .single();
 
     if (result.error) {
+      if (result.error.code === '23505' && params.clientEventId) {
+        throw new DuplicateGpsEventError(params.trackingId, params.clientEventId);
+      }
       throw new Error(`Failed to create GPS update: ${result.error.message}`);
     }
 
     return this.toApiShape(result.data as GpsUpdateRow);
+  }
+
+  async getByClientEventId(trackingId: string, clientEventId: string): Promise<GpsUpdateApiShape | null> {
+    const supabase = await createClient();
+    const result = await supabase
+      .schema(this.schema).from(this.table)
+      .select('*')
+      .eq('tracking_id', trackingId)
+      .eq('client_event_id', clientEventId)
+      .maybeSingle();
+
+    if (result.error && !result.data) {
+      throw new Error(`Failed to get GPS update by client event: ${result.error.message}`);
+    }
+
+    return result.data ? this.toApiShape(result.data as GpsUpdateRow) : null;
+  }
+
+  async getLatestTimestamp(trackingId: string): Promise<string | null> {
+    const supabase = await createClient();
+    const result = await supabase
+      .schema(this.schema).from(this.table)
+      .select('timestamp')
+      .eq('tracking_id', trackingId)
+      .order('timestamp', { ascending: false })
+      .limit(1)
+      .maybeSingle();
+
+    if (result.error && !result.data) {
+      throw new Error(`Failed to get latest GPS timestamp: ${result.error.message}`);
+    }
+
+    return result.data ? (result.data as { timestamp: string }).timestamp : null;
   }
 
   async getHistory(trackingId: string, limit = 200): Promise<GpsUpdateApiShape[]> {
@@ -143,6 +198,7 @@ export class GpsUpdateRepository {
       source: row.source,
       isOffline: row.is_offline,
       batteryLevel: row.battery_level ?? undefined,
+      clientEventId: row.client_event_id ?? undefined,
       createdAt: row.created_at,
     };
   }

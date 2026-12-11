@@ -1034,3 +1034,122 @@ describe('G. Edge Cases — Boundary Conditions for ID and String Validation', (
     expect(evaluateRBAC('MODERATOR', 'documents', 'update').permitted).toBe(true);
   });
 });
+
+// --------------------------------------------------------------------------- *
+// WP-1 regression: document version persistence uses the live schema
+// (content_snapshot / change_summary and the required business ids).
+// -------------------------------------------------------------------------- **
+
+describe('WP-1 document version schema alignment', () => {
+  async function makeRepo() {
+    const { DocumentRepository } = await import(
+      '@/modules/mod-004-documents/infrastructure/repositories/document-repository'
+    );
+    return new DocumentRepository();
+  }
+
+  const baseInput = {
+    documentId: 'doc-001',
+    documentType: 'CONTRACT',
+    linkedEntityType: 'contract',
+    linkedEntityId: 'contract-001',
+    fileReference: 'contracts/doc-001.pdf',
+    fileHash: 'abc123',
+    createdBy: 'user-001',
+    updatedBy: 'user-001',
+  };
+
+  it('create() writes the initial version with content_snapshot/change_summary and a version_id', async () => {
+    const repo = await makeRepo();
+    await repo.create(baseInput);
+
+    const versionWrite = db.writes.find((write) => write.table === 'document_versions');
+    expect(versionWrite).toBeDefined();
+    expect(versionWrite!.payload).toMatchObject({
+      document_id: 'doc-001',
+      version_number: 1,
+      change_summary: 'Initial document version',
+    });
+    expect(typeof versionWrite!.payload.version_id).toBe('string');
+    expect((versionWrite!.payload.version_id as string).length).toBeGreaterThan(0);
+    expect(versionWrite!.payload).not.toHaveProperty('content_data');
+    expect(versionWrite!.payload).not.toHaveProperty('content_change_summary');
+    expect(versionWrite!.payload.content_snapshot).toMatchObject({
+      documentId: 'doc-001',
+      fileHash: 'abc123',
+    });
+  });
+
+  it('create() supplies linkage_id and expiry_record_id required by the live schema', async () => {
+    const repo = await makeRepo();
+    await repo.create({
+      ...baseInput,
+      documentId: 'doc-002',
+      linkedEntityId: 'contract-002',
+      expiryDate: '2026-12-31T00:00:00.000Z',
+    });
+
+    const linkageWrite = db.writes.find((write) => write.table === 'document_linkages');
+    const expiryWrite = db.writes.find((write) => write.table === 'document_expiry_records');
+    expect(typeof linkageWrite!.payload.linkage_id).toBe('string');
+    expect(typeof expiryWrite!.payload.expiry_record_id).toBe('string');
+  });
+
+  it('createVersion() persists content_snapshot/change_summary and maps the stored snapshot', async () => {
+    db.setRows('documents', [db.DOCUMENT_ROW]);
+    const repo = await makeRepo();
+
+    const version = await repo.createVersion({
+      documentId: 'doc-001',
+      versionNumber: 1,
+      data: { revision: 2, reason: 'amended' },
+      changeSummary: 'Amended terms',
+      createdBy: 'user-001',
+    });
+
+    const versionWrite = db.writes.find((write) => write.table === 'document_versions');
+    expect(versionWrite!.payload).toMatchObject({
+      document_id: 'doc-001',
+      version_number: 1,
+      change_summary: 'Amended terms',
+      content_snapshot: { revision: 2, reason: 'amended' },
+    });
+    expect(typeof versionWrite!.payload.version_id).toBe('string');
+    expect(versionWrite!.payload).not.toHaveProperty('content_data');
+    expect(version.contentSnapshot.data).toEqual({ revision: 2, reason: 'amended' });
+    expect(version.contentSnapshot.changeSummary).toBe('Amended terms');
+  });
+
+  it('findById() maps both jsonb objects and legacy JSON strings from content_snapshot', async () => {
+    db.setRows('documents', [db.DOCUMENT_ROW]);
+    db.setRows('document_versions', [
+      {
+        id: 'ver-1',
+        version_id: 'vid-1',
+        document_id: 'doc-001',
+        version_number: 1,
+        content_snapshot: { revision: 1 },
+        change_summary: 'Initial',
+        created_at: '2026-01-01T00:00:00.000Z',
+        created_by: 'user-001',
+      },
+      {
+        id: 'ver-2',
+        version_id: 'vid-2',
+        document_id: 'doc-001',
+        version_number: 2,
+        content_snapshot: '{"revision":2}',
+        change_summary: 'Second',
+        created_at: '2026-01-02T00:00:00.000Z',
+        created_by: 'user-001',
+      },
+    ]);
+
+    const repo = await makeRepo();
+    const detail = await repo.findById('doc-001');
+    expect(detail!.versions).toHaveLength(2);
+    expect(detail!.versions[0].contentSnapshot).toEqual({ data: { revision: 1 }, changeSummary: 'Initial' });
+    expect(detail!.versions[1].contentSnapshot).toEqual({ data: { revision: 2 }, changeSummary: 'Second' });
+    expect(detail!.versions[0].versionId).toBe('vid-1');
+  });
+});

@@ -190,6 +190,23 @@ export function evaluateRBAC(role: string, resource: string, action: string): RB
     // (I-2 Part A; Driver provisioning is outside I-2), so there is nothing to authorize against yet.
     tracking_read: ['SHIPPER', 'TRANSPORTER', 'MODERATOR', 'ADMIN', 'SUPER_ADMIN'],
     tracking_status: ['TRANSPORTER', 'DISPATCHER', 'MODERATOR', 'ADMIN', 'SUPER_ADMIN'],
+    // I-8 Stage E WP-7: MOD-009 regional reference and border operations. Reads are
+    // party/governance; corridor assignment is a shipment-party action (the database
+    // function re-checks shipment ownership). Border transition observations are made
+    // by the Transporter or governance; a Driver reaches the database function
+    // directly and never resolves to a marketplace role, so is absent here. Compliance
+    // evidence is advisory and governance-recorded.
+    regional_read: ['SHIPPER', 'TRANSPORTER', 'MODERATOR', 'ADMIN', 'SUPER_ADMIN'],
+    regional_assign: ['SHIPPER', 'TRANSPORTER', 'MODERATOR', 'ADMIN', 'SUPER_ADMIN'],
+    border_record: ['TRANSPORTER', 'MODERATOR', 'ADMIN', 'SUPER_ADMIN'],
+    compliance_record: ['MODERATOR', 'ADMIN', 'SUPER_ADMIN'],
+    // I-8 Stage E WP-8: MOD-002 amendment, recurring contract and pre-booking
+    // negotiation. Ownership, counterparty consent and lifecycle are enforced by the
+    // SECURITY DEFINER functions; these keys only bound the account classes that may
+    // attempt the operation. Recurring schedule creation is a Shipper authority.
+    contract_amend: ['SHIPPER', 'TRANSPORTER', 'MODERATOR', 'ADMIN', 'SUPER_ADMIN'],
+    contract_recurring: ['SHIPPER', 'ADMIN', 'SUPER_ADMIN'],
+    negotiation: ['SHIPPER', 'TRANSPORTER', 'ADMIN', 'SUPER_ADMIN'],
     pod: ['ADMIN', 'SUPER_ADMIN', 'MODERATOR'],
     // F-I5-02: POD submission is a Transporter operational act, distinct from platform-only POD
     // verification (pod + update above). Migration 063's INSERT policy admits exactly the effective
@@ -249,6 +266,13 @@ export function evaluateRBAC(role: string, resource: string, action: string): RB
     // documents the governance-tier boundary and cannot authorize a direct call.
     refund_prepare: ['ADMIN', 'SUPER_ADMIN'],
     refund_submit: ['ADMIN', 'SUPER_ADMIN'],
+    // I-7 WS3: operational surfaces are governance-only. MODERATOR remains absent
+    // from every financial execution or adjudication path.
+    provider_readiness: ['ADMIN', 'SUPER_ADMIN'],
+    chargebacks: ['ADMIN', 'SUPER_ADMIN'],
+    recovery: ['ADMIN', 'SUPER_ADMIN'],
+    reconciliation_exceptions: ['ADMIN', 'SUPER_ADMIN'],
+    financial_operations: ['ADMIN', 'SUPER_ADMIN'],
   };
 
   const allowedActions: Record<string, string[]> = {
@@ -276,7 +300,13 @@ export function evaluateRBAC(role: string, resource: string, action: string): RB
     // ADMIN/SUPER_ADMIN. MODERATOR is absent from every refund action.
     refund_prepare: ['ADMIN', 'SUPER_ADMIN'],
     refund_submit: ['ADMIN', 'SUPER_ADMIN'],
-    payment_initiate_create: ['SHIPPER', 'ADMIN', 'SUPER_ADMIN'], // alias kept for clarity? no...
+    // I-7 WS3 operational actions. None is available to MODERATOR.
+    provider_readiness_read: ['ADMIN', 'SUPER_ADMIN'],
+    chargeback_ingest: ['ADMIN', 'SUPER_ADMIN'],
+    chargeback_decide: ['ADMIN', 'SUPER_ADMIN'],
+    recovery_record: ['ADMIN', 'SUPER_ADMIN'],
+    reconciliation_resolve: ['ADMIN', 'SUPER_ADMIN'],
+    financial_process: ['ADMIN', 'SUPER_ADMIN'],
   };
   
   const resourceRoles = allowedRoles[resource] || [];

@@ -18,6 +18,7 @@ import { assertApiAuthorization } from '@/lib/supabase/api-auth';
 import { DocumentRepository } from '@/modules/mod-004-documents/infrastructure/repositories/document-repository';
 import { wrapInContractFramework } from '@/modules/mod-001-marketplace/infrastructure/integrations/integration-wiring';
 import { computeHash, uploadFile as nexcaUploadFile, ensureBucketExists, deleteFile } from '@/modules/mod-004-documents/infrastructure/storage/nexca-storage';
+import { getDocumentScanner } from '@/modules/mod-004-documents/infrastructure/security/document-scanner';
 import { createCorrelationContext, resolveCorrelationId } from '@/shared/standards/correlation-id-propagation';
 import { ErrorCode, AppError, ValidationError } from '@/shared/errors/app-errors';
 import { createAdminClient } from '@/infrastructure/database/supabase';
@@ -36,6 +37,53 @@ function validateExtension(filename: string): void {
   if (!ext || !SUPPORTED_FORMATS.has(ext)) {
     throw new ValidationError(
       `Unsupported file type: ${ext}. Allowed types: PDF, DOCX, XLSX, JPG, JPEG, PNG, TIFF`,
+    );
+  }
+}
+
+/**
+ * Attempt the security scan for a newly persisted document (I-8 WP-5).
+ *
+ * Fail-closed by construction:
+ * - no configured provider => the document stays PENDING and is not downloadable;
+ * - provider failure => the document stays PENDING/ERROR and is not downloadable;
+ * - only a real CLEAN verdict is persisted, which the database trust gate requires
+ *   before the document may become VALIDATED/ACTIVE/APPROVED/SIGNED.
+ *
+ * Upload itself still succeeds so the file is retained for later scanning; the
+ * document is never presented as trusted in the meantime.
+ */
+async function attemptDocumentScan(
+  repo: DocumentRepository,
+  input: { documentId: string; file: File; fileHash: string },
+): Promise<void> {
+  const scanner = getDocumentScanner();
+
+  if (!scanner.available) {
+    console.warn(
+      `[DocumentUpload] No approved document scanner configured; document ${input.documentId} remains PENDING and unavailable for download.`,
+    );
+    return;
+  }
+
+  try {
+    const result = await scanner.scan({
+      documentId: input.documentId,
+      file: input.file,
+      fileName: input.file.name,
+      fileHash: input.fileHash,
+    });
+
+    await repo.recordScanResult({
+      documentId: input.documentId,
+      status: result.status,
+      engine: result.engine,
+      details: result.details,
+    });
+  } catch (error) {
+    console.error(
+      `[DocumentUpload] Security scan failed for ${input.documentId}; document remains unavailable (fail-closed):`,
+      error,
     );
   }
 }
@@ -343,6 +391,15 @@ export async function POST(request: NextRequest) {
       } catch {
         // Best-effort cleanup of orphaned storage object from lost race
       }
+    }
+
+    // I-8 WP-5: scan the newly accepted file. Failure keeps it PENDING.
+    if (createResult.isNew) {
+      await attemptDocumentScan(repo, {
+        documentId: createResult.document.documentId,
+        file,
+        fileHash: createResult.document.fileHash,
+      });
     }
 
     return NextResponse.json(

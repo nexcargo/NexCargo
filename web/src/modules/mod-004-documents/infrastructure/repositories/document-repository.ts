@@ -82,6 +82,17 @@ export interface SignatureCreateInput {
   correlationId?: string | null;
 }
 
+export interface ScanResultInput {
+  documentId: string;
+  /** CLEAN enables trusted lifecycle states; REJECTED/ERROR fail closed. */
+  status: 'CLEAN' | 'REJECTED' | 'ERROR';
+  /** Identifier of the adapter that produced the verdict. */
+  engine: string;
+  /** Structured, non-secret verdict detail. */
+  details?: Record<string, unknown>;
+  scannedAt?: string;
+}
+
 export interface ExpiryCreateInput {
   documentId: string;
   documentType: string;
@@ -113,16 +124,20 @@ interface DocumentRow {
   correlation_id: string | null;
   is_deleted: boolean;
   version: number;
+  scan_status?: string | null;
+  scan_engine?: string | null;
+  scanned_at?: string | null;
   created_at: string;
   updated_at: string;
 }
 
 interface DocumentVersionRow {
   id: string;
+  version_id: string;
   document_id: string;
   version_number: number;
-  content_data: string;
-  content_change_summary: string;
+  content_snapshot: string | Record<string, unknown> | null;
+  change_summary: string;
   created_at: string;
   created_by: string;
 }
@@ -262,6 +277,9 @@ export class DocumentRepository {
       fileHash: row.file_hash,
       expiryDate: row.expiry_date ? new Date(row.expiry_date) : undefined,
       issueDate: row.issue_date ? new Date(row.issue_date) : undefined,
+      scanStatus: (row.scan_status as Document['scanStatus']) ?? 'PENDING',
+      scanEngine: row.scan_engine ?? undefined,
+      scannedAt: row.scanned_at ? new Date(row.scanned_at) : undefined,
       bumpVersion: () => {},
       toJSON: () => ({
         id: row.id,
@@ -302,15 +320,16 @@ export class DocumentRepository {
 
   private mapVersionRow(row: DocumentVersionRow): DocumentVersion {
     const base = this.mapBaseEntity(row.created_at);
+    const snapshot = row.content_snapshot;
     return {
       ...base,
       id: row.id,
-      versionId: row.document_id,
+      versionId: row.version_id,
       documentId: row.document_id,
       versionNumber: row.version_number,
       contentSnapshot: {
-        data: JSON.parse(row.content_data || '{}'),
-        changeSummary: row.content_change_summary,
+        data: typeof snapshot === 'string' ? JSON.parse(snapshot || '{}') : (snapshot ?? {}),
+        changeSummary: row.change_summary,
       },
       createdAt: new Date(row.created_at),
       createdBy: row.created_by,
@@ -455,6 +474,7 @@ export class DocumentRepository {
       const linkageResult = await client
         .schema(this.schema).from('document_linkages')
         .insert({
+          linkage_id: crypto.randomUUID(),
           document_id: data.documentId,
           module_reference: 'MOD-004',
           entity_reference: data.linkedEntityId,
@@ -474,6 +494,7 @@ export class DocumentRepository {
         const expiryResult = await client
           .schema(this.schema).from('document_expiry_records')
           .insert({
+            expiry_record_id: crypto.randomUUID(),
             document_id: data.documentId,
             document_type: data.documentType,
             linked_entity_id: data.linkedEntityId,
@@ -493,7 +514,7 @@ export class DocumentRepository {
       }
 
       // 4. Create v1 version snapshot
-      const versionData = JSON.stringify({
+      const versionData = {
         documentId: data.documentId,
         documentType: data.documentType,
         linkedEntityType: data.linkedEntityType,
@@ -501,15 +522,16 @@ export class DocumentRepository {
         fileReference: data.fileReference,
         fileHash: data.fileHash,
         status: data.status ?? DocumentStatus.UPLOADED,
-      });
+      };
 
       const versionResult = await client
         .schema(this.schema).from('document_versions')
         .insert({
+          version_id: crypto.randomUUID(),
           document_id: data.documentId,
           version_number: 1,
-          content_data: versionData,
-          content_change_summary: 'Initial document version',
+          content_snapshot: versionData,
+          change_summary: 'Initial document version',
           created_by: data.createdBy,
         });
 
@@ -736,6 +758,54 @@ export class DocumentRepository {
     }
   }
 
+  // ---- Security / scan operations ---------------------------------------
+
+  /**
+   * Record a malware-scan verdict for a document (I-8 WP-5).
+   *
+   * The database enforces the same lifecycle: CLEAN requires scan_engine and
+   * scanned_at, and a document may only enter VALIDATED/ACTIVE/APPROVED/SIGNED
+   * with a CLEAN verdict. REJECTED and ERROR fail closed, leaving the document
+   * unavailable for download.
+   */
+  async recordScanResult(data: ScanResultInput): Promise<void> {
+    const client = createAdminClient();
+    const now = data.scannedAt ?? new Date().toISOString();
+
+    const update: Record<string, unknown> = {
+      scan_status: data.status,
+      scan_engine: data.engine,
+      scanned_at: now,
+      scan_details: data.details ?? {},
+      updated_at: now,
+    };
+
+    if (data.status === 'CLEAN') {
+      update.status = DocumentStatus.VALIDATED;
+    } else if (data.status === 'REJECTED') {
+      update.status = DocumentStatus.REJECTED;
+    }
+
+    const result = await client
+      .schema(this.schema).from('documents')
+      .update(update)
+      .eq('document_id', data.documentId)
+      .eq('is_deleted', false)
+      .select('*');
+
+    if (result.error) {
+      throw new AppError(
+        ErrorCode.INTERNAL_ERROR,
+        `Failed to record scan result: ${result.error.message}`,
+        { documentId: data.documentId, status: data.status },
+      );
+    }
+
+    if (!(result.data && result.data.length > 0)) {
+      throw new NotFoundError('Document', data.documentId);
+    }
+  }
+
   // ---- Version operations -----------------------------------------------
 
   /**
@@ -774,15 +844,16 @@ export class DocumentRepository {
     const currentMax = (maxVersionResult.data?.[0] as { version_number: number } | undefined)?.version_number ?? 0;
     const nextVersion = Math.max(data.versionNumber, currentMax + 1);
 
-    const contentData = JSON.stringify(data.data);
+    const contentData = data.data;
 
     const result = await client
       .schema(this.schema).from('document_versions')
       .insert({
+        version_id: crypto.randomUUID(),
         document_id: data.documentId,
         version_number: nextVersion,
-        content_data: contentData,
-        content_change_summary: data.changeSummary,
+        content_snapshot: contentData,
+        change_summary: data.changeSummary,
         created_by: data.createdBy,
       })
       .select()
@@ -897,6 +968,7 @@ export class DocumentRepository {
     const result = await client
       .schema(this.schema).from('document_linkages')
       .insert({
+        linkage_id: crypto.randomUUID(),
         document_id: linkage.documentId,
         module_reference: linkage.moduleReference,
         entity_reference: linkage.entityReference,
@@ -1094,6 +1166,7 @@ export class DocumentRepository {
     const result = await client
       .schema(this.schema).from('document_expiry_records')
       .insert({
+        expiry_record_id: crypto.randomUUID(),
         document_id: data.documentId,
         document_type: data.documentType,
         linked_entity_id: data.linkedEntityId,
@@ -1271,6 +1344,7 @@ export class DocumentRepository {
       const linkageResult = await client
         .schema(this.schema).from('document_linkages')
         .insert({
+          linkage_id: crypto.randomUUID(),
           document_id: data.documentId,
           module_reference: 'MOD-004',
           entity_reference: data.linkedEntityId,
@@ -1290,6 +1364,7 @@ export class DocumentRepository {
         const expiryResult = await client
           .schema(this.schema).from('document_expiry_records')
           .insert({
+            expiry_record_id: crypto.randomUUID(),
             document_id: data.documentId,
             document_type: data.documentType,
             linked_entity_id: data.linkedEntityId,
@@ -1309,7 +1384,7 @@ export class DocumentRepository {
       }
 
       // Create v1 version snapshot
-      const versionData = JSON.stringify({
+      const versionData = {
         documentId: data.documentId,
         documentType: data.documentType,
         linkedEntityType: data.linkedEntityType,
@@ -1317,15 +1392,16 @@ export class DocumentRepository {
         fileReference: data.fileReference,
         fileHash: data.fileHash,
         status: data.status ?? DocumentStatus.UPLOADED,
-      });
+      };
 
       const versionResult = await client
         .schema(this.schema).from('document_versions')
         .insert({
+          version_id: crypto.randomUUID(),
           document_id: data.documentId,
           version_number: 1,
-          content_data: versionData,
-          content_change_summary: 'Initial document version',
+          content_snapshot: versionData,
+          change_summary: 'Initial document version',
           created_by: data.createdBy,
         });
 

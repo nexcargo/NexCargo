@@ -10,8 +10,10 @@ import { Badge, Card, CardContent, CardHeader, CardTitle } from '@/shared/ui';
 import { BookingsRepository } from '@/infrastructure/repositories/bookings-repository';
 import { FleetRepository } from '@/modules/mod-014-fleet-assets/infrastructure/repositories/fleet-repository';
 import { TrackingRecordRepository } from '@/modules/mod-003-tracking/infrastructure/repositories/tracking-record-repository';
+import { ShipmentRepository } from '@/modules/mod-003-tracking/infrastructure/repositories/shipment-repository';
 import { TrackingEventRepository } from '@/modules/mod-003-tracking/infrastructure/repositories/tracking-event-repository';
 import { PodRepository } from '@/modules/mod-003-tracking/infrastructure/repositories/pod-repository';
+import { RegionalOperationsService } from '@/modules/mod-009-regional/application/services/regional-operations-service';
 import { getTransporterContext } from '../../../transporter-session';
 import { getContractForBooking } from '../../../contract-reads';
 import { listDocumentsForEntity } from '../../../document-reads';
@@ -27,6 +29,7 @@ import {
 import { AssignmentForm, AssignmentStatusForm } from '../assignment-forms';
 import { PodForm } from '../pod-form';
 import { StatusUpdateForm } from '../status-update';
+import { BorderObservationForm, CorridorAssignForm } from '../regional-forms';
 
 export const dynamic = 'force-dynamic';
 
@@ -67,18 +70,31 @@ export default async function TransporterOperationDetailPage({
   }
 
   const fleet = new FleetRepository();
-  const [contract, assignments, vehicles, drivers, events, pods] = await Promise.all([
+  const [contract, assignments, vehicles, drivers, events, pods, shipment] = await Promise.all([
     getContractForBooking(booking.bookingId),
     fleet.listAssignments(undefined, undefined, record.id),
     fleet.listVehicles(),
     fleet.listDrivers(),
     new TrackingEventRepository().getHistory(record.id, 20),
     new PodRepository().getByTrackingId(record.id),
+    new ShipmentRepository().getByTrackingId(record.id),
   ]);
 
   const bookingDocuments = await listDocumentsForEntity('booking', booking.bookingId);
   const contractDocuments = contract ? await listDocumentsForEntity('contract', contract.id) : [];
   const documents = [...bookingDocuments, ...contractDocuments];
+
+  const regionalService = new RegionalOperationsService();
+  const emptyRegional = { corridorId: undefined, borderEvents: [], complianceChecks: [] };
+  const [regions, corridors, regionalContext] = await Promise.all([
+    regionalService.listRegions().catch(() => []),
+    regionalService.listCorridors().catch(() => []),
+    shipment
+      ? regionalService.getShipmentRegionalContext(shipment.id, shipment.trackingId).catch(() => emptyRegional)
+      : Promise.resolve(emptyRegional),
+  ]);
+  const corridorById = new Map(corridors.map((corridor) => [corridor.corridorId, corridor]));
+  const regionById = new Map(regions.map((region) => [region.regionId, region]));
 
   const vehicleById = new Map(vehicles.map((vehicle) => [vehicle.id, vehicle]));
   const driverById = new Map(drivers.map((driver) => [driver.id, driver]));
@@ -142,6 +158,21 @@ export default async function TransporterOperationDetailPage({
               <div>
                 <dt className={TERM}>{t('booking_window_end')}</dt>
                 <dd className={DESC}>{formatDateTime(booking.availabilityWindowEnd, locale) || t('summary_none')}</dd>
+              </div>
+              <div>
+                <dt className={TERM}>{t('col_shipment_record')}</dt>
+                <dd className={DESC}>
+                  {shipment ? (
+                    <span className="flex flex-wrap items-center gap-2">
+                      <span className="font-mono text-xs">{shipment.id}</span>
+                      <Badge variant={trackingStatusVariant(shipment.status)}>
+                        {t(`tracking_status_${shipment.status}`)}
+                      </Badge>
+                    </span>
+                  ) : (
+                    t('shipment_record_missing')
+                  )}
+                </dd>
               </div>
               <div>
                 <dt className={TERM}>{t('operation_activated')}</dt>
@@ -266,6 +297,94 @@ export default async function TransporterOperationDetailPage({
               ))}
             </ol>
           )}
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle>{t('operation_regional_heading')}</CardTitle>
+        </CardHeader>
+        <CardContent className="space-y-4">
+          <div className="space-y-1">
+            <p className={TERM}>{t('operation_corridor_label')}</p>
+            <p className={DESC}>
+              {regionalContext.corridorId && corridorById.get(regionalContext.corridorId)
+                ? `${corridorById.get(regionalContext.corridorId)!.code} - ${corridorById.get(regionalContext.corridorId)!.name}`
+                : t('operation_no_corridor')}
+            </p>
+          </div>
+          {shipment ? (
+            <CorridorAssignForm
+              shipmentId={shipment.id}
+              corridors={corridors.map((corridor) => ({
+                corridorId: corridor.corridorId,
+                label: `${corridor.code} - ${corridor.name}`,
+              }))}
+              currentCorridorId={shipment.corridorId}
+            />
+          ) : null}
+
+          <div>
+            <p className={TERM}>{t('operation_border_heading')}</p>
+            {regionalContext.borderEvents.length === 0 ? (
+              <p className="mt-1 text-sm text-zinc-600 dark:text-zinc-400">{t('operation_no_border_events')}</p>
+            ) : (
+              <ul className="mt-2 divide-y divide-[#E8E6E3] dark:divide-zinc-800">
+                {regionalContext.borderEvents.map(({ event }) => (
+                  <li key={event.id} className="space-y-1 py-3 text-sm">
+                    <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+                      <span className="font-mono text-xs text-zinc-700 dark:text-zinc-300">
+                        {event.borderPostId ?? event.borderEventId}
+                      </span>
+                      <Badge variant={event.validationStatus === 'DELAYED' ? 'warning' : 'info'}>
+                        {event.validationStatus}
+                      </Badge>
+                      <Badge variant={event.clearanceStatus === 'HELD' ? 'danger' : 'info'}>
+                        {event.clearanceStatus}
+                      </Badge>
+                      <span className="text-zinc-500 dark:text-zinc-400">
+                        {t('col_delay')}: {event.delayMinutes}
+                      </span>
+                      <span className="ml-auto text-zinc-500 dark:text-zinc-400">
+                        {formatDateTime(event.entryTimestamp, locale)}
+                      </span>
+                    </div>
+                    {event.fromRegionId || event.toRegionId ? (
+                      <p className="text-xs text-zinc-500 dark:text-zinc-400">
+                        {regionById.get(event.fromRegionId ?? '')?.name ?? event.fromRegionId ?? '-'}
+                        {' \u2192 '}
+                        {regionById.get(event.toRegionId ?? '')?.name ?? event.toRegionId ?? '-'}
+                      </p>
+                    ) : null}
+                    <BorderObservationForm borderEventId={event.id} />
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+
+          <div>
+            <p className={TERM}>{t('operation_compliance_heading')}</p>
+            {regionalContext.complianceChecks.length === 0 ? (
+              <p className="mt-1 text-sm text-zinc-600 dark:text-zinc-400">{t('operation_no_compliance')}</p>
+            ) : (
+              <ul className="mt-2 divide-y divide-[#E8E6E3] dark:divide-zinc-800">
+                {regionalContext.complianceChecks.map((check) => (
+                  <li key={check.id} className="flex flex-wrap items-center gap-x-4 gap-y-1 py-2.5 text-sm">
+                    <span className="font-mono text-xs text-zinc-700 dark:text-zinc-300">{check.checkpointType}</span>
+                    <Badge variant={check.status === 'FLAGGED' || check.status === 'FAILED' ? 'danger' : 'info'}>
+                      {check.status}
+                    </Badge>
+                    <span className="ml-auto text-zinc-500 dark:text-zinc-400">
+                      {formatDateTime(check.checkedAt, locale)}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+
+          <p className={NOTICE}>{t('border_advisory_notice')}</p>
         </CardContent>
       </Card>
 

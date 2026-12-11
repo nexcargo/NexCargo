@@ -189,8 +189,8 @@ describe('Server-only provider configuration', () => {
   it('reports credential presence without exposing values', () => {
     const config = loadProviderConfig({
       MPESA_API_KEY: 'secret-key',
-      MPESA_PUBLIC_KEY: 'secret-public',
-      MPESA_SERVICE_PROVIDER_CODE: 'code',
+      MPESA_API_SECRET: 'secret-secret',
+      MPESA_PASSKEY: 'passkey',
     });
     const mpesa = config.providers.find((p) => p.id === 'MPESA');
     expect(mpesa?.credentialsPresent).toBe(true);
@@ -202,8 +202,8 @@ describe('Server-only provider configuration', () => {
     expect(
       readProviderCredentials('MPESA', {
         MPESA_API_KEY: 'secret-key',
-        MPESA_PUBLIC_KEY: 'secret-public',
-        MPESA_SERVICE_PROVIDER_CODE: 'code',
+        MPESA_API_SECRET: 'secret-secret',
+        MPESA_PASSKEY: 'passkey',
       }),
     ).toBeNull();
   });
@@ -402,7 +402,7 @@ describe('Legacy M-Pesa webhook — false success removed', () => {
 
 describe('Unified payment webhook — durable gate before confirmation', () => {
   it('verifies the signature before processing', () => {
-    expect(unifiedRoute.indexOf('verifyHmacSignature')).toBeLessThan(
+    expect(unifiedRoute.indexOf('verifyWebhookRequest')).toBeLessThan(
       unifiedRoute.indexOf('processPaymentWebhook(parsed'),
     );
   });

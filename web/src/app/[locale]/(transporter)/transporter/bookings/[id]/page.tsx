@@ -10,6 +10,7 @@ import { Badge, Button, Card, CardContent, CardHeader, CardTitle } from '@/share
 import { BookingsRepository } from '@/infrastructure/repositories/bookings-repository';
 import { OffersRepository } from '@/infrastructure/repositories/offers-repository';
 import { TrackingRecordRepository } from '@/modules/mod-003-tracking/infrastructure/repositories/tracking-record-repository';
+import { ShipmentManagementService } from '@/modules/mod-002-booking/application/services/shipment-management-service';
 import { getTransporterContext } from '../../../transporter-session';
 import { awaitingTransporterSignature, getContractForBooking } from '../../../contract-reads';
 import { listDocumentsForEntity } from '../../../document-reads';
@@ -70,6 +71,14 @@ export default async function TransporterBookingDetailPage({
   const bookingDocuments = await listDocumentsForEntity('booking', booking.bookingId);
   const contractDocuments = contract ? await listDocumentsForEntity('contract', contract.id) : [];
   const documents = [...bookingDocuments, ...contractDocuments];
+
+  const management = new ShipmentManagementService();
+  const [amendments, recurring] = contract
+    ? await Promise.all([
+        management.listAmendments(contract.id).catch(() => []),
+        management.listRecurring(contract.id).catch(() => []),
+      ])
+    : [[], []];
 
   const awaitingSignature = awaitingTransporterSignature(contract);
   const awaitingShipper =
@@ -293,6 +302,64 @@ export default async function TransporterBookingDetailPage({
           )}
 
           {open ? <p className={NOTICE}>{t('booking_decline_notice')}</p> : null}
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle>{t('contract_amendments_heading')}</CardTitle>
+        </CardHeader>
+        <CardContent className="space-y-4">
+          <p className={NOTICE}>{t('contract_amendment_notice')}</p>
+          {amendments.length === 0 ? (
+            <p className="text-sm text-zinc-600 dark:text-zinc-400">{t('contract_amendments_none')}</p>
+          ) : (
+            <ul className="divide-y divide-[#E8E6E3] dark:divide-zinc-800">
+              {amendments.map((amendment) => (
+                <li key={amendment.id} className="flex flex-wrap items-center gap-x-4 gap-y-1 py-2.5 text-sm">
+                  <span className="font-mono text-xs text-zinc-700 dark:text-zinc-300">{amendment.changeType}</span>
+                  <Badge
+                    variant={
+                      amendment.approvalStatus === 'APPROVED'
+                        ? 'success'
+                        : amendment.approvalStatus === 'REJECTED'
+                          ? 'danger'
+                          : 'warning'
+                    }
+                  >
+                    {amendment.approvalStatus}
+                  </Badge>
+                  {amendment.versionLink ? (
+                    <span className="text-zinc-500 dark:text-zinc-400">
+                      {t('contract_amendment_version', { version: amendment.versionLink })}
+                    </span>
+                  ) : null}
+                  <span className="ml-auto text-zinc-500 dark:text-zinc-400">
+                    {formatDateTime(amendment.createdAt, locale)}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          )}
+
+          <div>
+            <p className={TERM}>{t('recurring_schedules_heading')}</p>
+            {recurring.length === 0 ? (
+              <p className="mt-1 text-sm text-zinc-600 dark:text-zinc-400">{t('recurring_schedules_none')}</p>
+            ) : (
+              <ul className="mt-2 divide-y divide-[#E8E6E3] dark:divide-zinc-800">
+                {recurring.map((schedule) => (
+                  <li key={schedule.id} className="flex flex-wrap items-center gap-x-4 gap-y-1 py-2.5 text-sm">
+                    <span className="font-mono text-xs text-zinc-700 dark:text-zinc-300">{schedule.frequency}</span>
+                    <Badge variant={schedule.status === 'ACTIVE' ? 'success' : 'neutral'}>{schedule.status}</Badge>
+                    <span className="text-zinc-500 dark:text-zinc-400">
+                      {t('recurring_next_generation', { date: formatDateTime(schedule.nextGenerationAt, locale) })}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
         </CardContent>
       </Card>
 

@@ -5,3 +5,4 @@ export * from './domain/enums';
 export * from './domain/types/entities';
 export * from './domain/types/bc-contract';
 export * from './domain/services/advisory-services';
+export * from './domain/services/offline-outbox';

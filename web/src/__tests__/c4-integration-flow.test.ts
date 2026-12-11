@@ -205,7 +205,7 @@ describe('C4 Integration Tests — Payment → Financial Execution', () => {
       expect(fs.existsSync(routePath)).toBe(true);
       const content = fs.readFileSync(routePath, 'utf-8');
       expect(content).toContain('confirm_payment_via_webhook');
-      expect(content).toContain('verifyHmacSignature');
+      expect(content).toContain('verifyWebhookRequest');
       expect(content).toContain('isDuplicateEvent');
     });
 
@@ -213,7 +213,7 @@ describe('C4 Integration Tests — Payment → Financial Execution', () => {
       const routePath = path.join(projectRoot, 'src/app/api/webhooks/settlement/route.ts');
       expect(fs.existsSync(routePath)).toBe(true);
       const content = fs.readFileSync(routePath, 'utf-8');
-      expect(content).toContain('verifyHmacSignature');
+      expect(content).toContain('verifyWebhookRequest');
       expect(content).toContain('isDuplicateSettlementEvent');
     });
   });

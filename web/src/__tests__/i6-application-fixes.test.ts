@@ -70,8 +70,8 @@ describe('I-6.1 F-10 — settlement service fails closed', () => {
 
 describe('I-6.1 F-11 — settlement webhook cannot execute money', () => {
   it('rejects unsigned requests and missing server secrets', () => {
-    expect(webhookRoute).toContain('if (!expectedSignature || !WEBHOOK_SECRET) return false;');
-    expect(webhookRoute).toContain('isTimestampFresh');
+    expect(webhookRoute).toContain('verifyWebhookRequest');
+    expect(webhookRoute).toContain('requireHeaderTimestamp: true');
   });
 
   it('never PATCHes a settlement state directly; confirmation goes through the authoritative RPC', () => {
